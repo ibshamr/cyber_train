@@ -16,7 +16,7 @@
     <!-- Navigation -->
     <nav class="navbar">
         <div class="nav-container">
-            <h1 class="logo"> CyberTrain</h1>
+            <h1 class="logo notranslate" translate="no"> CyberTrain</h1>
             <ul class="nav-menu" id="navMenu">
                 <li><a href="#home" onclick="showPage('home')">Home</a></li>
                 <li><a href="#login" onclick="showPage('login')">Login</a></li>
@@ -160,13 +160,19 @@
                 <h3 data-i18n="email_analysis">Email Analysis Tool</h3>
                 <div class="tool-box">
                     <label data-i18n="sender_email">Sender Email:</label>
-                    <input type="email" id="senderEmail" placeholder="user@company.com">
+                    <input type="text" id="senderEmail" placeholder='user@company.com or "Display Name" <user@company.com>'>
                     
                     <label data-i18n="email_subject">Subject:</label>
                     <input type="text" id="emailSubject" placeholder="Email subject">
                     
                     <label data-i18n="email_body">Email Body:</label>
                     <textarea id="emailBody" placeholder="Paste email content here..."></textarea>
+
+                    <label>Raw Email Headers (optional, but gives real SPF/DKIM/DMARC results):</label>
+                    <textarea id="emailRawHeaders" placeholder="Paste full raw headers here, e.g. Gmail: Show original" style="min-height: 90px; font-size: 0.85rem;"></textarea>
+
+                    <label>Attachment (optional - scanned by file hash via VirusTotal):</label>
+                    <input type="file" id="emailAttachment">
                     
                     <button onclick="analyzeEmail()" class="btn btn-primary" data-i18n="analyze">Analyze</button>
                 </div>
@@ -273,8 +279,9 @@
             </div>
             
             <!-- Admin Tabs Navigation -->
-            <div class="admin-tabs-nav" style="display: flex; gap: 1rem; margin-bottom: 2rem; border-bottom: 2px solid #ff4444; padding-bottom: 1rem;">
+            <div class="admin-tabs-nav" style="display: flex; gap: 1rem; margin-bottom: 2rem; border-bottom: 2px solid #ff4444; padding-bottom: 1rem; flex-wrap: wrap;">
                 <button onclick="switchAdminTab('dashboard')" class="admin-tab-btn active" style="padding: 0.8rem 1.5rem; background: none; border: none; color: #00ff88; font-size: 1rem; cursor: pointer; font-weight: bold; transition: 0.3s;"> Dashboard</button>
+                <button onclick="switchAdminTab('email-checker')" class="admin-tab-btn" style="padding: 0.8rem 1.5rem; background: none; border: none; color: #fff; font-size: 1rem; cursor: pointer; font-weight: bold; transition: 0.3s;"> Email Checker</button>
                 <button onclick="switchAdminTab('exams')" class="admin-tab-btn" style="padding: 0.8rem 1.5rem; background: none; border: none; color: #fff; font-size: 1rem; cursor: pointer; font-weight: bold; transition: 0.3s;"> Exams</button>
                 <button onclick="switchAdminTab('training')" class="admin-tab-btn" style="padding: 0.8rem 1.5rem; background: none; border: none; color: #fff; font-size: 1rem; cursor: pointer; font-weight: bold; transition: 0.3s;"> Training</button>
             </div>
@@ -337,6 +344,30 @@
                 </table>
             </div>
             
+            <!-- Admin's own Email Checker Tab Content -->
+            <div id="tab-email-checker" class="admin-tab-content" style="display: none;">
+                <h3 data-i18n="email_analysis">Email Analysis Tool</h3>
+                <div class="tool-box">
+                    <label data-i18n="sender_email">Sender Email:</label>
+                    <input type="text" id="adminSenderEmail" placeholder='user@company.com or "Display Name" <user@company.com>'>
+
+                    <label data-i18n="email_subject">Subject:</label>
+                    <input type="text" id="adminEmailSubject" placeholder="Email subject">
+
+                    <label data-i18n="email_body">Email Body:</label>
+                    <textarea id="adminEmailBody" placeholder="Paste email content here..."></textarea>
+
+                    <label>Raw Email Headers (optional, but gives real SPF/DKIM/DMARC results):</label>
+                    <textarea id="adminEmailRawHeaders" placeholder="Paste full raw headers here" style="min-height: 90px; font-size: 0.85rem;"></textarea>
+
+                    <label>Attachment (optional - scanned by file hash via VirusTotal):</label>
+                    <input type="file" id="adminEmailAttachment">
+
+                    <button onclick="adminAnalyzeEmail()" class="btn btn-primary" data-i18n="analyze">Analyze</button>
+                </div>
+                <div id="adminEmailResult" class="result-box hidden"></div>
+            </div>
+
             <!-- Exams Tab Content -->
             <div id="tab-exams" class="admin-tab-content" style="display: none;">
                 <h3> Available Exams</h3>
@@ -350,6 +381,31 @@
             </div>
         </div>
     </div>
+
+    <!-- Google Translate: auto-translates ALL page content (exam questions,
+         training text, admin tables, report output, anything added later)
+         into Arabic. Hidden visually via inline CSS below - the site's own
+         EN/AR buttons drive it programmatically (see driveGoogleTranslate()
+         in script.js - requires a one-line hookup inside changeLanguage()
+         in translations.js, see note at the end of this reply). -->
+    <style>
+        #google_translate_element,
+        .goog-te-banner-frame,
+        .goog-te-gadget-icon { display: none !important; }
+        body { top: 0 !important; position: static !important; }
+        .goog-tooltip, .goog-tooltip:hover { display: none !important; }
+        .goog-text-highlight { background: none !important; box-shadow: none !important; }
+    </style>
+    <div id="google_translate_element"></div>
+    <script>
+        function googleTranslateElementInit() {
+            new google.translate.TranslateElement(
+                { pageLanguage: 'en', includedLanguages: 'ar,en', autoDisplay: false },
+                'google_translate_element'
+            );
+        }
+    </script>
+    <script src="https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit"></script>
 
     <script src="{{ url_for('static', filename='translations.js') }}"></script>
     <script src="{{ url_for('static', filename='data.js') }}"></script>

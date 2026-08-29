@@ -246,33 +246,103 @@ function logout() {
 }
 
 // =============== EMAIL ANALYSIS ===============
+function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str == null ? '' : String(str);
+    return div.innerHTML;
+}
+
+// Reads a <input type="file"> as a base64 string (without the data: prefix)
+// so it can be sent inside the existing JSON-based /api/check-email call.
+function readFileAsBase64(fileInput) {
+    return new Promise((resolve) => {
+        const file = fileInput && fileInput.files && fileInput.files[0];
+        if (!file) { resolve({ base64: null, filename: null }); return; }
+        const reader = new FileReader();
+        reader.onload = () => {
+            const result = reader.result || '';
+            const base64 = result.includes(',') ? result.split(',')[1] : result;
+            resolve({ base64, filename: file.name });
+        };
+        reader.onerror = () => resolve({ base64: null, filename: null });
+        reader.readAsDataURL(file);
+    });
+}
+
 async function analyzeEmail() {
     const sender = document.getElementById('senderEmail').value;
     const subject = document.getElementById('emailSubject').value;
     const body = document.getElementById('emailBody').value;
+    const rawHeadersEl = document.getElementById('emailRawHeaders');
+    const rawHeaders = rawHeadersEl ? rawHeadersEl.value : '';
+    const attachmentEl = document.getElementById('emailAttachment');
     
     if (!sender || !body) {
         alert('Please enter email sender and content');
         return;
     }
+
+    const { base64: attachmentBase64, filename: attachmentFilename } = await readFileAsBase64(attachmentEl);
     
     try {
         const response = await fetch('/api/check-email', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email: sender, body, subject })
+            body: JSON.stringify({
+                email: sender, body, subject,
+                raw_headers: rawHeaders,
+                attachment_base64: attachmentBase64,
+                attachment_filename: attachmentFilename
+            })
         });
         
         const analysis = await response.json();
-        displayEmailAnalysis(analysis);
+        displayEmailAnalysis(analysis, 'emailResult');
     } catch (err) {
         console.error('Email analysis error:', err);
         alert('Error analyzing email: ' + err.message);
     }
 }
 
-function displayEmailAnalysis(report) {
-    const resultBox = document.getElementById('emailResult');
+// Admin's own Email Checker - same backend endpoint, separate form/result
+// element IDs so it doesn't interfere with the employee tool.
+async function adminAnalyzeEmail() {
+    const sender = document.getElementById('adminSenderEmail').value;
+    const subject = document.getElementById('adminEmailSubject').value;
+    const body = document.getElementById('adminEmailBody').value;
+    const rawHeadersEl = document.getElementById('adminEmailRawHeaders');
+    const rawHeaders = rawHeadersEl ? rawHeadersEl.value : '';
+    const attachmentEl = document.getElementById('adminEmailAttachment');
+
+    if (!sender || !body) {
+        alert('Please enter email sender and content');
+        return;
+    }
+
+    const { base64: attachmentBase64, filename: attachmentFilename } = await readFileAsBase64(attachmentEl);
+
+    try {
+        const response = await fetch('/api/check-email', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                email: sender, body, subject,
+                raw_headers: rawHeaders,
+                attachment_base64: attachmentBase64,
+                attachment_filename: attachmentFilename
+            })
+        });
+
+        const analysis = await response.json();
+        displayEmailAnalysis(analysis, 'adminEmailResult');
+    } catch (err) {
+        console.error('Email analysis error:', err);
+        alert('Error analyzing email: ' + err.message);
+    }
+}
+
+function displayEmailAnalysis(report, resultBoxId) {
+    const resultBox = document.getElementById(resultBoxId || 'emailResult');
 
     if (!report || !report.overall_assessment) {
         resultBox.innerHTML = `<p style="color:#ff4444;">Error: unexpected response from server. ${report && report.message ? report.message : ''}</p>`;
@@ -301,7 +371,64 @@ function displayEmailAnalysis(report) {
     const vt = report.api_2_virustotal || {};
     const mxt = report.api_3_mxtoolbox || {};
     const whoisInfo = report.api_4_whois || {};
+    const attachment = report.api_5_attachment || {};
+    const adv = report.advanced_checks || {};
     const patterns = report.pattern_analysis || {};
+
+    // ---- Advanced spoofing detection: typosquatting, homograph, display-name
+    // spoofing, and (if raw headers were pasted) real Authentication-Results /
+    // Reply-To mismatch. These work even on a domain no threat database has
+    // ever seen before. ----
+    const advLines = [];
+    const typo = adv.typosquatting || {};
+    if (typo.is_suspicious) {
+        advLines.push(`<li style="color:#ff4444;"><strong>Lookalike domain:</strong> resembles known brand "${escapeHtml(typo.matched_brand)}" (edit distance ${typo.distance})</li>`);
+    }
+    const homograph = adv.homograph || {};
+    if (homograph.is_suspicious) {
+        advLines.push(`<li style="color:#ff4444;"><strong>Homograph attack:</strong> lookalike characters from: ${(homograph.scripts_found || []).map(escapeHtml).join(', ')}</li>`);
+    }
+    const dnSpoof = adv.display_name_spoofing || {};
+    if (dnSpoof.is_suspicious) {
+        advLines.push(`<li style="color:#ff4444;"><strong>Display name spoofing:</strong> claims to be "${escapeHtml(dnSpoof.claimed_brand)}" but the domain doesn't match</li>`);
+    }
+    const replyMismatch = adv.reply_to_mismatch || {};
+    if (replyMismatch.is_suspicious) {
+        advLines.push(`<li style="color:#ff4444;"><strong>Reply-To mismatch:</strong> replies go to "${escapeHtml(replyMismatch.reply_to_domain)}" instead of "${escapeHtml(replyMismatch.sender_domain)}"</li>`);
+    }
+    (adv.auth_failures || []).forEach(f => {
+        advLines.push(`<li style="color:#ff4444;"><strong>Header authentication:</strong> ${escapeHtml(f)}</li>`);
+    });
+    const headers = adv.headers || {};
+    const advNote = !headers.provided
+        ? '<p style="color:#aaa; margin-top:0.5rem;">No raw headers pasted - real Authentication-Results/Reply-To checks were skipped.</p>'
+        : `<p style="color:#aaa; margin-top:0.5rem;">From headers: SPF=${escapeHtml(headers.auth_results.spf || 'not found')}, DKIM=${escapeHtml(headers.auth_results.dkim || 'not found')}, DMARC=${escapeHtml(headers.auth_results.dmarc || 'not found')}.</p>`;
+
+    let advancedHTML = `
+        <div class="result-detail">
+            <strong>Advanced Spoofing Detection:</strong>
+            ${advLines.length ? `<ul style="margin-left: 20px;">${advLines.join('')}</ul>` : '<p>No lookalike-domain, display-name, or header authentication red flags found.</p>'}
+            ${advNote}
+        </div>
+    `;
+
+    // ---- Attachment scan ----
+    let attachmentHTML = '';
+    if (attachment.status && attachment.status !== 'no_attachment') {
+        const f = attachment.findings || {};
+        let line = '';
+        if (attachment.status === 'not_configured') {
+            line = `Skipped - ${escapeHtml(attachment.error)}`;
+        } else if (attachment.status === 'error') {
+            line = `Check failed - ${escapeHtml(attachment.error)}`;
+        } else {
+            line = `${escapeHtml(f.verdict || attachment.status)} (${escapeHtml(String(f.size_bytes || 0))} bytes, SHA256: ${escapeHtml((f.sha256 || '').slice(0, 16))}...)`;
+        }
+        attachmentHTML = `
+        <div class="result-detail">
+            <strong>Attachment (${escapeHtml(attachment.filename || 'file')}):</strong> ${line}
+        </div>`;
+    }
 
     resultBox.innerHTML = `
         <h4>Comprehensive Email Security Report</h4>
@@ -337,6 +464,8 @@ function displayEmailAnalysis(report) {
         <div class="result-detail">
             <strong>Content Patterns:</strong> ${patterns.severity || 'N/A'}
         </div>
+        ${advancedHTML}
+        ${attachmentHTML}
         <div class="result-detail">
             <strong>Recommendations:</strong>
             ${recommendationsHTML}
@@ -780,4 +909,31 @@ function t(key) {
         return key;
     }
     return translations[currentLang] && translations[currentLang][key] ? translations[currentLang][key] : key;
+}
+
+// Drives the hidden Google Translate widget (see index.html) so the WHOLE
+// page - exam questions, training text, admin tables, report output,
+// anything added later - gets translated automatically instead of relying
+// on hand-maintained Arabic copies of every string. Call this from inside
+// changeLanguage(lang) in translations.js, e.g.:
+//     function changeLanguage(lang) {
+//         ...existing code...
+//         driveGoogleTranslate(lang);
+//     }
+function driveGoogleTranslate(lang, attemptsLeft) {
+    if (attemptsLeft === undefined) attemptsLeft = 20;
+    const select = document.querySelector('select.goog-te-combo');
+
+    if (!select) {
+        if (attemptsLeft > 0) {
+            setTimeout(() => driveGoogleTranslate(lang, attemptsLeft - 1), 300);
+        }
+        return;
+    }
+
+    const target = lang === 'ar' ? 'ar' : 'en';
+    if (select.value !== target) {
+        select.value = target;
+        select.dispatchEvent(new Event('change'));
+    }
 }

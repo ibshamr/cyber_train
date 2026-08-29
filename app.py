@@ -1,7 +1,12 @@
 from flask import Flask, render_template, request, jsonify, session
 from flask_cors import CORS
+from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.exceptions import HTTPException
 import sqlite3
 import os
+import hashlib
+import base64
+import unicodedata
 from datetime import datetime
 from dotenv import load_dotenv
 import requests
@@ -35,6 +40,28 @@ if _missing:
     )
 
 CORS(app)
+
+# Global safety net: guarantees every /api/ route returns valid JSON even if
+# it crashes unexpectedly or a malformed request hits it, instead of Flask's
+# default HTML error page (which breaks frontend response.json() calls).
+@app.errorhandler(Exception)
+def handle_uncaught_exception(e):
+    if isinstance(e, HTTPException):
+        if request.path.startswith('/api/'):
+            return jsonify({
+                'success': False,
+                'error': 'request_error',
+                'message': e.description or str(e)
+            }), e.code
+        return e
+    import traceback
+    print("[UNCAUGHT ERROR] " + str(e))
+    traceback.print_exc()
+    return jsonify({
+        'success': False,
+        'error': 'server_error',
+        'message': 'Server error: ' + str(e)
+    }), 500
 
 print("\n" + "="*70)
 print("[CyberTrain] Advanced Email Spoofing Detection Engine")
@@ -113,11 +140,13 @@ def register():
     if not username or not password:
         return jsonify({'success': False, 'message': 'Username and password are required'}), 400
 
+    password_hash = generate_password_hash(password)
+
     db = get_db()
     try:
         cursor = db.execute(
             'INSERT INTO users (username, password, email, created_at, pledge_accepted) VALUES (?, ?, ?, ?, 0)',
-            (username, password, None, datetime.now())
+            (username, password_hash, None, datetime.now())
         )
         db.commit()
         new_user_id = cursor.lastrowid
@@ -144,12 +173,27 @@ def login():
 
     db = get_db()
     user = db.execute(
-        'SELECT id, username, pledge_accepted FROM users WHERE username = ? AND password = ?',
-        (username, password)
+        'SELECT id, username, password, pledge_accepted FROM users WHERE username = ?',
+        (username,)
     ).fetchone()
+
+    if not user:
+        db.close()
+        return jsonify({'success': False, 'message': 'Invalid credentials'}), 401
+
+    valid = check_password_hash(user['password'], password)
+
+    # توافق مع الحسابات القديمة اللي كانت كلمة مرورها محفوظة نص عادي قبل
+    # ما نضيف التشفير - لو تطابقت كنص عادي، سجّل دخول ورقّي كلمة المرور
+    # تلقائياً لتشفير آمن، هذا بيصير مرة وحدة بس لكل حساب.
+    if not valid and user['password'] == password:
+        valid = True
+        db.execute('UPDATE users SET password = ? WHERE id = ?', (generate_password_hash(password), user['id']))
+        db.commit()
+
     db.close()
 
-    if user:
+    if valid:
         session['user_id'] = user['id']
         session['username'] = user['username']
         return jsonify({
@@ -202,6 +246,8 @@ class ComprehensiveEmailAnalyzer:
             'api_2_virustotal': {},
             'api_3_mxtoolbox': {},
             'api_4_whois': {},
+            'api_5_attachment': {},
+            'advanced_checks': {},
             'pattern_analysis': {},
             'security_checks': {},
             'overall_assessment': {},
@@ -213,6 +259,14 @@ class ComprehensiveEmailAnalyzer:
         # تنظيف الإيميل من علامات < > ومسافات زائدة، تحسباً للصق رأس بريد كامل
         # مثال: '"Name" <user@domain.com>' أو 'user@domain.com>' يتحول إلى 'user@domain.com'
         sender = sender.strip()
+
+        # لو جاي بصيغة "Display Name <email>" نحتفظ بالاسم المعروض لفحص
+        # تزوير اسم العرض (Display Name Spoofing) لاحقاً
+        display_name = None
+        name_match = re.match(r'^\s*"?([^"<]*)"?\s*<([^<>]+)>', sender)
+        if name_match:
+            display_name = name_match.group(1).strip() or None
+
         match = re.search(r'[\w.+-]+@[\w-]+\.[\w.-]+', sender)
         if match:
             sender = match.group(0)
@@ -229,13 +283,294 @@ class ComprehensiveEmailAnalyzer:
         
         self.report['email_info'] = {
             'full_email': sender,
+            'display_name': display_name,
             'username': username,
             'domain': domain,
             'domain_extension': domain.split('.')[-1] if '.' in domain else 'unknown'
         }
         
         return domain
-    
+
+    # أشهر البراندات المستهدفة عادةً بالتزوير - تستخدم لكشف الدومينات
+    # الشبيهة (Typosquatting) حتى لو الدومين جديد كلياً وما طلع بأي قاعدة
+    # بيانات تهديدات بعد.
+    KNOWN_BRAND_DOMAINS = [
+        'paypal.com', 'microsoft.com', 'apple.com', 'google.com', 'amazon.com',
+        'facebook.com', 'instagram.com', 'linkedin.com', 'netflix.com',
+        'dropbox.com', 'docusign.com', 'adobe.com', 'bankofamerica.com',
+        'chase.com', 'wellsfargo.com', 'americanexpress.com', 'hsbc.com',
+        'dhl.com', 'fedex.com', 'ups.com', 'usps.com', 'outlook.com',
+        'office365.com', 'zoom.us', 'salesforce.com', 'stripe.com',
+        'gmail.com', 'yahoo.com', 'irs.gov'
+    ]
+
+    # كلمات عامة كتير موجودة بدومينات شرعية (webmail.company.com...) - لو
+    # قارناها لحالها مع البراندات بنطلع بنتايج غلط (مثلاً "mail" قريبة من
+    # "gmail" بحرف وحد بس ما إلها علاقة بمحاولة تزوير).
+    GENERIC_INFRA_WORDS = {
+        'mail', 'team', 'help', 'support', 'service', 'secure', 'verify',
+        'account', 'accounts', 'update', 'news', 'info', 'portal', 'login',
+        'admin', 'web', 'site', 'app', 'online', 'alert', 'alerts', 'my',
+        'the', 'get', 'new'
+    }
+
+    @staticmethod
+    def _levenshtein(a, b):
+        if a == b:
+            return 0
+        if len(a) < len(b):
+            a, b = b, a
+        prev = list(range(len(b) + 1))
+        for i, ca in enumerate(a, 1):
+            curr = [i] + [0] * len(b)
+            for j, cb in enumerate(b, 1):
+                curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (ca != cb))
+            prev = curr
+        return prev[-1]
+
+    def detect_typosquatting(self, domain):
+        """يقارن كل قطعة بالدومين مع أشهر البراندات - يمسك دومين جديد شبيه ببراند حتى لو ما إله سجل تهديدات"""
+        result = {'is_suspicious': False, 'matched_brand': None, 'distance': None}
+        if domain in self.KNOWN_BRAND_DOMAINS:
+            return result
+
+        domain_root = domain.split('.')[0]
+        tokens = [
+            t for t in re.split(r'[^a-z0-9]+', domain_root)
+            if len(t) >= 4 and t not in self.GENERIC_INFRA_WORDS
+        ]
+        if not tokens:
+            tokens = [domain_root]
+
+        best_brand, best_distance = None, 999
+        for brand in self.KNOWN_BRAND_DOMAINS:
+            brand_root = brand.split('.')[0]
+            for token in tokens:
+                if abs(len(token) - len(brand_root)) > 1:
+                    continue
+                dist = self._levenshtein(token, brand_root)
+                if dist < best_distance:
+                    best_distance, best_brand = dist, brand
+
+        if best_brand and 0 < best_distance <= 2:
+            result.update(is_suspicious=True, matched_brand=best_brand, distance=best_distance)
+        return result
+
+    def detect_homograph(self, domain):
+        """يكشف حروف من أبجديات ثانية (سيريلية/يونانية) تشبه اللاتينية بصرياً بالدومين"""
+        scripts_found = set()
+        for ch in domain:
+            if ch.isascii():
+                continue
+            try:
+                name = unicodedata.name(ch)
+            except ValueError:
+                name = ''
+            if 'CYRILLIC' in name:
+                scripts_found.add('Cyrillic')
+            elif 'GREEK' in name:
+                scripts_found.add('Greek')
+            else:
+                scripts_found.add('Other non-Latin')
+        return {'is_suspicious': len(scripts_found) > 0, 'scripts_found': list(scripts_found)}
+
+    def check_display_name_spoofing(self, display_name, domain):
+        """لو اسم العرض فيه اسم براند بس الدومين الفعلي مختلف تماماً"""
+        result = {'is_suspicious': False, 'claimed_brand': None}
+        if not display_name:
+            return result
+        name_lower = display_name.lower()
+        for brand in self.KNOWN_BRAND_DOMAINS:
+            brand_name = brand.split('.')[0]
+            if brand_name in name_lower and brand not in domain and domain not in brand:
+                result.update(is_suspicious=True, claimed_brand=brand)
+                break
+        return result
+
+    def parse_raw_headers(self, raw_headers):
+        """يقرأ Authentication-Results (اللي سيرفر البريد الحقيقي حسبها وقت الاستلام - أدق من إعادة الفحص لاحقاً) وباقي الهيدرز"""
+        result = {
+            'provided': bool(raw_headers and raw_headers.strip()),
+            'auth_results': {'spf': None, 'dkim': None, 'dmarc': None},
+            'reply_to': None,
+            'received_hop_count': 0
+        }
+        if not result['provided']:
+            return result
+
+        auth_match = re.search(r'Authentication-Results:.*', raw_headers, re.IGNORECASE)
+        if auth_match:
+            auth_line = auth_match.group(0)
+            for mech in ['spf', 'dkim', 'dmarc']:
+                m = re.search(mech + r'=(\w+)', auth_line, re.IGNORECASE)
+                if m:
+                    result['auth_results'][mech] = m.group(1).lower()
+
+        reply_match = re.search(r'Reply-To:\s*.*?<?([^\s<>\r\n]+@[^\s<>\r\n]+)>?', raw_headers, re.IGNORECASE)
+        if reply_match:
+            result['reply_to'] = reply_match.group(1)
+
+        result['received_hop_count'] = len(re.findall(r'^Received:', raw_headers, re.IGNORECASE | re.MULTILINE))
+        return result
+
+    def run_advanced_checks(self, domain, display_name, raw_headers):
+        """فحوصات إضافية ما بتعتمد على أي قاعدة بيانات تهديدات معروفة سلفاً - بتشتغل حتى على دومين جديد بالكامل"""
+        checks = {}
+
+        typo = self.detect_typosquatting(domain)
+        checks['typosquatting'] = typo
+        if typo['is_suspicious']:
+            checks['typosquatting']['risk_points'] = 35
+            self.risk_score += 35
+
+        homograph = self.detect_homograph(domain)
+        checks['homograph'] = homograph
+        if homograph['is_suspicious']:
+            checks['homograph']['risk_points'] = 30
+            self.risk_score += 30
+
+        dn_spoof = self.check_display_name_spoofing(display_name, domain)
+        checks['display_name_spoofing'] = dn_spoof
+        if dn_spoof['is_suspicious']:
+            checks['display_name_spoofing']['risk_points'] = 25
+            self.risk_score += 25
+
+        headers = self.parse_raw_headers(raw_headers)
+        checks['headers'] = headers
+
+        if headers['provided']:
+            auth_failures = []
+            for mech in ['spf', 'dkim', 'dmarc']:
+                result = headers['auth_results'].get(mech)
+                if result and result != 'pass':
+                    auth_failures.append(mech.upper() + ' = ' + result + ' (per Authentication-Results header)')
+                    self.risk_score += 15
+            if auth_failures:
+                checks['auth_failures'] = auth_failures
+
+            if headers['reply_to']:
+                reply_domain = headers['reply_to'].split('@')[-1].lower() if '@' in headers['reply_to'] else ''
+                if reply_domain and reply_domain != domain:
+                    checks['reply_to_mismatch'] = {
+                        'is_suspicious': True,
+                        'reply_to_domain': reply_domain,
+                        'sender_domain': domain
+                    }
+                    self.risk_score += 20
+
+        self.report['advanced_checks'] = checks
+        return checks
+
+    def api5_attachment_scan(self, attachment_base64, attachment_filename):
+        """API #5: VirusTotal - فحص المرفق عن طريق بصمة الملف (SHA256) بدون رفع محتوى الملف كامل ما أمكن"""
+        print("\n[API #5] VirusTotal - Attachment Scan")
+
+        api_data = {
+            'api_name': 'VirusTotal (Attachment)',
+            'check_type': 'File Hash Reputation',
+            'status': 'pending',
+            'filename': attachment_filename,
+            'findings': {}
+        }
+
+        if not attachment_base64:
+            api_data['status'] = 'no_attachment'
+            self.report['api_5_attachment'] = api_data
+            return api_data
+
+        if not VIRUSTOTAL_KEY:
+            api_data['status'] = 'not_configured'
+            api_data['error'] = 'VIRUSTOTAL_KEY is not set in .env - attachment check was skipped'
+            self.report['api_5_attachment'] = api_data
+            return api_data
+
+        try:
+            # الـ base64 ممكن يجيلنا بصيغة data URL (data:...;base64,XXXX)
+            if ',' in attachment_base64 and attachment_base64.strip().startswith('data:'):
+                attachment_base64 = attachment_base64.split(',', 1)[1]
+
+            file_bytes = base64.b64decode(attachment_base64)
+
+            # حد 32MB - نفس حد الرفع المباشر المجاني عند VirusTotal
+            if len(file_bytes) > 32 * 1024 * 1024:
+                api_data['status'] = 'error'
+                api_data['error'] = 'File too large (over 32MB) - not scanned'
+                self.report['api_5_attachment'] = api_data
+                return api_data
+
+            file_hash = hashlib.sha256(file_bytes).hexdigest()
+            api_data['findings']['sha256'] = file_hash
+            api_data['findings']['size_bytes'] = len(file_bytes)
+
+            headers = {'x-apikey': VIRUSTOTAL_KEY}
+            lookup = requests.get(
+                'https://www.virustotal.com/api/v3/files/' + file_hash,
+                headers=headers, timeout=15
+            )
+
+            if lookup.status_code == 200:
+                data = lookup.json().get('data', {}).get('attributes', {})
+                stats = data.get('last_analysis_stats', {})
+                malicious = stats.get('malicious', 0)
+                suspicious = stats.get('suspicious', 0)
+                total = sum(stats.values()) if stats else 0
+
+                api_data['status'] = 'completed'
+                api_data['findings'].update({
+                    'known_to_virustotal': True,
+                    'malicious_vendors': malicious,
+                    'suspicious_vendors': suspicious,
+                    'total_vendors': total
+                })
+
+                if malicious > 0:
+                    api_data['findings']['verdict'] = 'MALICIOUS - flagged by ' + str(malicious) + ' security vendors'
+                    risk_points = 50
+                    self.risk_score += risk_points
+                    api_data['risk_points'] = risk_points
+                elif suspicious > 0:
+                    api_data['findings']['verdict'] = 'SUSPICIOUS - flagged by ' + str(suspicious) + ' security vendors'
+                    risk_points = 25
+                    self.risk_score += risk_points
+                    api_data['risk_points'] = risk_points
+                else:
+                    api_data['findings']['verdict'] = 'CLEAN - no security vendor flagged this exact file'
+
+            elif lookup.status_code == 404:
+                # VirusTotal ما شاف هالملف بالضبط قبل هيك (بصمة جديدة) - منرفعه
+                # يتفحص لأول مرة، بس نتيجته ما بتكون جاهزة فوراً (تحليل غير متزامن)
+                api_data['findings']['known_to_virustotal'] = False
+                try:
+                    submit = requests.post(
+                        'https://www.virustotal.com/api/v3/files',
+                        headers=headers,
+                        files={'file': (attachment_filename or 'attachment', file_bytes)},
+                        timeout=30
+                    )
+                    if submit.status_code in (200, 201):
+                        api_data['status'] = 'submitted'
+                        api_data['findings']['verdict'] = 'UNKNOWN FILE - never seen before, submitted for fresh analysis (results take a few minutes on VirusTotal\'s site, not reflected in this report)'
+                        # ملف غير معروف كلياً بلا نتيجة فورية = مؤشر حذر خفيف لحد ما تظهر النتيجة
+                        api_data['risk_points'] = 10
+                        self.risk_score += 10
+                    else:
+                        api_data['status'] = 'error'
+                        api_data['error'] = 'HTTP ' + str(submit.status_code) + ' while submitting for analysis'
+                except Exception as submit_err:
+                    api_data['status'] = 'error'
+                    api_data['error'] = str(submit_err)
+            else:
+                api_data['status'] = 'error'
+                api_data['error'] = 'HTTP ' + str(lookup.status_code)
+
+        except Exception as e:
+            api_data['status'] = 'error'
+            api_data['error'] = str(e)
+            print("  ERROR: " + str(e))
+
+        self.report['api_5_attachment'] = api_data
+        return api_data
+
     def api1_otx_domain_check(self, domain):
         """API #1: OTX AlienVault - فحص سمعة الـ Domain"""
         print("\n[API #1] OTX AlienVault - Domain Reputation Check")
@@ -800,7 +1135,7 @@ class ComprehensiveEmailAnalyzer:
         }
         return decisions.get(risk_level, 'Unknown')
     
-    def analyze(self, sender, subject, body):
+    def analyze(self, sender, subject, body, raw_headers=None, attachment_base64=None, attachment_filename=None):
         """تحليل شامل للبريل"""
         print("\n" + "="*70)
         print("[CyberTrain] COMPREHENSIVE EMAIL SECURITY ANALYSIS")
@@ -827,10 +1162,20 @@ class ComprehensiveEmailAnalyzer:
         # Step 5: WHOIS Domain Age Check
         self.api4_whois_domain_age(domain)
 
-        # Step 6: Pattern Detection
+        # Step 6: Attachment scan (if one was submitted)
+        self.api5_attachment_scan(attachment_base64, attachment_filename)
+
+        # Step 7: Pattern Detection
         self.detect_patterns(subject, body)
+
+        # Step 8: Advanced checks that don't depend on any external threat
+        # database - typosquatting, homograph domains, display-name spoofing,
+        # and (if raw headers were pasted) real Authentication-Results /
+        # Reply-To mismatch.
+        display_name = self.report.get('email_info', {}).get('display_name')
+        self.run_advanced_checks(domain, display_name, raw_headers)
         
-        # Step 7: Generate Assessment
+        # Step 9: Generate Assessment
         self.generate_assessment(sender, subject, body)
         
         print("\n" + "="*70)
@@ -852,10 +1197,13 @@ def check_email():
     sender = data.get('email', '')
     subject = data.get('subject', '')
     body = data.get('body', '')
+    raw_headers = data.get('raw_headers', '')
+    attachment_base64 = data.get('attachment_base64')
+    attachment_filename = data.get('attachment_filename')
 
     try:
         analyzer = ComprehensiveEmailAnalyzer()
-        report = analyzer.analyze(sender, subject, body)
+        report = analyzer.analyze(sender, subject, body, raw_headers, attachment_base64, attachment_filename)
 
         # حفظ نتيجة الفحص مربوطة بالموظف (لو مسجل دخول) عشان تظهر بلوحة الأدمن
         if 'user_id' in session:
@@ -957,4 +1305,6 @@ def logout():
     return jsonify({'success': True})
 
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    debug_mode = os.getenv('FLASK_DEBUG', 'False').lower() == 'true'
+    port = int(os.getenv('PORT', 5000))
+    app.run(debug=debug_mode, port=port)
