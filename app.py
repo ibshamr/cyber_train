@@ -81,6 +81,19 @@ else:
     DBIntegrityError = sqlite3.IntegrityError
 
 
+class _PGResult:
+    """Wraps a psycopg2 cursor (its lastrowid is read-only) and adds lastrowid."""
+    def __init__(self, cur, lastrowid=None):
+        self._cur = cur
+        self.lastrowid = lastrowid
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+
 class _PGConn:
     """Wrapper so the existing db.execute('...?...') code works on Postgres too."""
     def __init__(self, conn):
@@ -93,8 +106,8 @@ class _PGConn:
         if is_insert:
             sql += ' RETURNING id'
         cur.execute(sql, params)
-        cur.lastrowid = cur.fetchone()['id'] if is_insert else None
-        return cur
+        last_id = cur.fetchone()['id'] if is_insert else None
+        return _PGResult(cur, last_id)
 
     def commit(self):
         self._conn.commit()
