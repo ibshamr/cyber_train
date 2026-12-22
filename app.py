@@ -71,12 +71,51 @@ print("[OK] API #2 - VirusTotal (URL Scanning)")
 print("[OK] API #3 - MXToolbox (Email Headers)")
 print("="*70 + "\n")
 
+DATABASE_URL = os.getenv('DATABASE_URL')
+USE_PG = bool(DATABASE_URL)
+if USE_PG:
+    import psycopg2
+    import psycopg2.extras
+    DBIntegrityError = psycopg2.IntegrityError
+else:
+    DBIntegrityError = sqlite3.IntegrityError
+
+
+class _PGConn:
+    """Wrapper so the existing db.execute('...?...') code works on Postgres too."""
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, sql, params=()):
+        cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        sql = sql.replace('?', '%s')
+        is_insert = sql.lstrip().upper().startswith('INSERT')
+        if is_insert:
+            sql += ' RETURNING id'
+        cur.execute(sql, params)
+        cur.lastrowid = cur.fetchone()['id'] if is_insert else None
+        return cur
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+
 def get_db():
+    if USE_PG:
+        return _PGConn(psycopg2.connect(DATABASE_URL))
     db = sqlite3.connect('cyber_train.db')
     db.row_factory = sqlite3.Row
     return db
 
 def init_db():
+    if USE_PG:
+        return  # tables already created on Neon
     db = get_db()
     db.execute('''
         CREATE TABLE IF NOT EXISTS users (
@@ -109,6 +148,16 @@ def init_db():
             risk_level TEXT,
             risk_score INTEGER,
             created_at TIMESTAMP,
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )
+    ''')
+    db.execute('''
+        CREATE TABLE IF NOT EXISTS policy_acknowledgments (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER,
+            policy_version TEXT,
+            accepted_at TIMESTAMP,
+            ip_address TEXT,
             FOREIGN KEY(user_id) REFERENCES users(id)
         )
     ''')
@@ -160,7 +209,8 @@ def register():
             'message': 'Registration successful',
             'needs_pledge': True
         })
-    except sqlite3.IntegrityError:
+    except DBIntegrityError:
+        db.rollback()
         return jsonify({'success': False, 'message': 'Username already exists'}), 400
     finally:
         db.close()
@@ -215,6 +265,20 @@ def accept_pledge():
         (datetime.now(), session['user_id'])
     )
     db.commit()
+    # سجل مستقل لكل موافقة (لا يعطّل القبول لو فشل)
+    try:
+        ip = (request.headers.get('X-Forwarded-For') or request.remote_addr or '').split(',')[0].strip()
+        db.execute(
+            'INSERT INTO policy_acknowledgments (user_id, policy_version, accepted_at, ip_address) VALUES (?, ?, ?, ?)',
+            (session['user_id'], 'v1', datetime.now(), ip)
+        )
+        db.commit()
+    except Exception as ack_err:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        print("[WARN] Could not log policy acknowledgment: " + str(ack_err))
     db.close()
     return jsonify({'success': True, 'message': 'Pledge accepted'})
 
