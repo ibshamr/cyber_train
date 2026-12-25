@@ -382,7 +382,7 @@ function displayEmailAnalysis(report, resultBoxId) {
     const advLines = [];
     const typo = adv.typosquatting || {};
     if (typo.is_suspicious) {
-        advLines.push(`<li style="color:#ff4444;"><strong>Lookalike domain:</strong> resembles known brand "${escapeHtml(typo.matched_brand)}" (edit distance ${typo.distance})</li>`);
+        advLines.push(`<li style="color:#ff4444;"><strong>Lookalike domain:</strong> resembles known brand "${escapeHtml(typo.matched_brand)}"</li>`);
     }
     const homograph = adv.homograph || {};
     if (homograph.is_suspicious) {
@@ -430,6 +430,26 @@ function displayEmailAnalysis(report, resultBoxId) {
         </div>`;
     }
 
+    const verdicts = {
+        MALICIOUS: ['#ff4444', 'MALICIOUS - do not open'],
+        SUSPICIOUS: ['#ffaa00', 'SUSPICIOUS - do not open'],
+        NO_DETECTIONS: ['#00ff88', 'No detections (not a guarantee)'],
+        NOT_CHECKED: ['#aaaaaa', 'NOT CHECKED - do not treat as safe']
+    };
+    const linksHTML = (vt.urls_analysis || []).map(item => {
+        const [color, label] = verdicts[item.verdict] || verdicts.NOT_CHECKED;
+        const detail = item.verdict === 'NOT_CHECKED'
+            ? item.reason || ''
+            : `${item.malicious_vendors} malicious, ${item.suspicious_vendors} suspicious of ${item.total_vendors} vendors`;
+        return `<li style="word-break:break-all;">${escapeHtml(item.url)}<br>
+            <strong style="color:${color};">${label}</strong> - ${escapeHtml(detail)}</li>`;
+    }).join('');
+
+    const authHTML = Object.values(mxt.checks || {})
+        .map(c => `<li>${escapeHtml(c.interpretation)}</li>`).join('');
+
+    const incomplete = assessment.incomplete_checks || [];
+
     resultBox.innerHTML = `
         <h4>Comprehensive Email Security Report</h4>
         <div class="result-detail">
@@ -442,6 +462,9 @@ function displayEmailAnalysis(report, resultBoxId) {
         <div class="result-detail">
             <strong>Summary:</strong> ${assessment.summary || ''}
         </div>
+        ${incomplete.length ? `<div class="result-detail" style="color:#ffaa00;">
+            <strong>Not completed:</strong> ${escapeHtml(incomplete.join(', '))}
+        </div>` : ''}
         <div class="result-detail">
             <strong>Sender:</strong> ${emailInfo.full_email || 'N/A'} (Domain: ${emailInfo.domain || 'N/A'})
         </div>
@@ -452,10 +475,12 @@ function displayEmailAnalysis(report, resultBoxId) {
         <div class="result-detail">
             <strong>VirusTotal:</strong> ${vt.status || 'N/A'}
             ${vt.urls_found !== undefined ? ' - URLs found: ' + vt.urls_found : ''}
+            ${linksHTML ? `<ul style="margin-left: 20px;">${linksHTML}</ul>` : ''}
         </div>
         <div class="result-detail">
             <strong>Email Authentication (MXToolbox):</strong> ${mxt.status || 'N/A'}
             ${mxt.email_health_score !== undefined ? ' - Health Score: ' + mxt.email_health_score + '/100' : ''}
+            ${authHTML ? `<ul style="margin-left: 20px;">${authHTML}</ul>` : ''}
         </div>
         <div class="result-detail">
             <strong>Domain Age (WHOIS):</strong> ${whoisInfo.status || 'N/A'}

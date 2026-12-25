@@ -309,6 +309,14 @@ def admin_login():
 
 # =============== COMPREHENSIVE EMAIL ANALYSIS ENGINE ===============
 
+def registrable_domain(domain):
+    """mail.emochi.com -> emochi.com ، mail.example.com.jo -> example.com.jo"""
+    parts = domain.lower().strip('.').split('.')
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in ('com', 'co', 'net', 'org', 'gov', 'edu', 'ac'):
+        return '.'.join(parts[-3:])
+    return '.'.join(parts[-2:])
+
+
 class ComprehensiveEmailAnalyzer:
     """
     Comprehensive Email Spoofing Detection with Detailed Report
@@ -406,31 +414,32 @@ class ComprehensiveEmailAnalyzer:
         return prev[-1]
 
     def detect_typosquatting(self, domain):
-        """يقارن كل قطعة بالدومين مع أشهر البراندات - يمسك دومين جديد شبيه ببراند حتى لو ما إله سجل تهديدات"""
+        """يكشف الأخطاء الإملائية بالدومين، واسم البراند المحشور داخل دومين غريب"""
         result = {'is_suspicious': False, 'matched_brand': None, 'distance': None}
-        if domain in self.KNOWN_BRAND_DOMAINS:
+        org = registrable_domain(domain)
+        brands = {b.split('.')[0]: b for b in self.KNOWN_BRAND_DOMAINS}
+        name = org.split('.')[0]
+        if domain in self.KNOWN_BRAND_DOMAINS or org in self.KNOWN_BRAND_DOMAINS or name in brands:
             return result
 
-        domain_root = domain.split('.')[0]
-        tokens = [
-            t for t in re.split(r'[^a-z0-9]+', domain_root)
-            if len(t) >= 4 and t not in self.GENERIC_INFRA_WORDS
-        ]
-        if not tokens:
-            tokens = [domain_root]
+        tokens = [t for t in re.split(r'[^a-z0-9]+', name)
+                  if len(t) >= 4 and t not in self.GENERIC_INFRA_WORDS]
+        sub_labels = domain[:-len(org)].strip('.').split('.')
 
-        best_brand, best_distance = None, 999
-        for brand in self.KNOWN_BRAND_DOMAINS:
-            brand_root = brand.split('.')[0]
-            for token in tokens:
-                if abs(len(token) - len(brand_root)) > 1:
-                    continue
-                dist = self._levenshtein(token, brand_root)
-                if dist < best_distance:
-                    best_distance, best_brand = dist, brand
+        # اسم البراند نفسه داخل دومين مش تابع إله (paypal-secure.net)
+        for token in tokens + sub_labels:
+            if len(token) >= 4 and token in brands:
+                result.update(is_suspicious=True, matched_brand=brands[token], distance=0)
+                return result
 
-        if best_brand and 0 < best_distance <= 2:
-            result.update(is_suspicious=True, matched_brand=best_brand, distance=best_distance)
+        # خطأ إملائي (paypa1 ، faceb00k)
+        for token in tokens:
+            for root, brand in brands.items():
+                allowed = 2 if len(root) >= 8 else 1
+                if len(root) >= 5 and self._levenshtein(token, root) <= allowed:
+                    result.update(is_suspicious=True, matched_brand=brand,
+                                  distance=self._levenshtein(token, root))
+                    return result
         return result
 
     def detect_homograph(self, domain):
@@ -475,11 +484,14 @@ class ComprehensiveEmailAnalyzer:
         if not result['provided']:
             return result
 
-        auth_match = re.search(r'Authentication-Results:.*', raw_headers, re.IGNORECASE)
+        # Gmail يكتب النتيجة على عدة أسطر: ناخذ كل شي لحد بداية الهيدر التالي
+        auth_match = re.search(
+            r'^[ \t]*Authentication-Results:(.*?)(?=^[A-Za-z][A-Za-z0-9-]*:|\Z)',
+            raw_headers, re.IGNORECASE | re.MULTILINE | re.DOTALL)
         if auth_match:
-            auth_line = auth_match.group(0)
+            block = auth_match.group(1)
             for mech in ['spf', 'dkim', 'dmarc']:
-                m = re.search(mech + r'=(\w+)', auth_line, re.IGNORECASE)
+                m = re.search(r'\b' + mech + r'\s*=\s*(\w+)', block, re.IGNORECASE)
                 if m:
                     result['auth_results'][mech] = m.group(1).lower()
 
@@ -527,7 +539,7 @@ class ComprehensiveEmailAnalyzer:
 
             if headers['reply_to']:
                 reply_domain = headers['reply_to'].split('@')[-1].lower() if '@' in headers['reply_to'] else ''
-                if reply_domain and reply_domain != domain:
+                if reply_domain and registrable_domain(reply_domain) != registrable_domain(domain):
                     checks['reply_to_mismatch'] = {
                         'is_suspicious': True,
                         'reply_to_domain': reply_domain,
@@ -723,276 +735,163 @@ class ComprehensiveEmailAnalyzer:
         self.report['api_1_otx'] = api_data
         return api_data
     
+    MAX_URLS = 3          # الخطة المجانية: 4 طلبات بالدقيقة
+    VT_TIME_BUDGET = 15   # ثواني، حتى ما ينقطع الطلب على Render
+
+    def _scan_url(self, url, deadline):
+        """يرجّع (إحصائيات، None) أو (None، سبب عدم الفحص)"""
+        base = 'https://www.virustotal.com/api/v3'
+        headers = {'x-apikey': VIRUSTOTAL_KEY}
+
+        def failed(code):
+            return None, 'VirusTotal rate limit reached' if code == 429 else 'HTTP ' + str(code)
+
+        # 1) هل في تقرير جاهز لهالرابط؟
+        url_id = base64.urlsafe_b64encode(url.encode()).decode().rstrip('=')
+        res = requests.get(base + '/urls/' + url_id, headers=headers, timeout=8)
+        if res.status_code == 200:
+            stats = res.json()['data']['attributes'].get('last_analysis_stats', {})
+            if sum(stats.values()) > 0:
+                return stats, None
+        elif res.status_code != 404:
+            return failed(res.status_code)
+
+        # 2) رابط جديد: نرسله ونستنى نتيجة التحليل من /analyses/
+        res = requests.post(base + '/urls', headers=headers, data={'url': url}, timeout=8)
+        if res.status_code != 200:
+            return failed(res.status_code)
+        analysis_id = res.json()['data']['id']
+
+        while time.time() + 5 <= deadline:
+            time.sleep(5)
+            res = requests.get(base + '/analyses/' + analysis_id, headers=headers, timeout=8)
+            if res.status_code != 200:
+                return failed(res.status_code)
+            attrs = res.json()['data']['attributes']
+            if attrs.get('status') == 'completed':
+                return attrs.get('stats', {}), None
+        return None, 'Analysis still running - check again in a few minutes'
+
     def api2_virustotal_url_check(self, urls):
         """API #2: VirusTotal - فحص الروابط في البريل"""
-        print("\n[API #2] VirusTotal - URL Scanning")
-        
+        urls = list(dict.fromkeys(u.rstrip('.,;:!?)\'"') for u in urls))
         api_data = {
             'api_name': 'VirusTotal',
             'check_type': 'URL Malware & Phishing Detection',
-            'status': 'pending',
+            'status': 'no_urls' if not urls else 'completed',
             'urls_found': len(urls),
             'urls_analysis': []
         }
-        
-        if len(urls) == 0:
-            api_data['status'] = 'no_urls'
-            api_data['message'] = 'No URLs found in email body'
-            self.report['api_2_virustotal'] = api_data
-            return api_data
-        
-        try:
-            headers = {'x-apikey': VIRUSTOTAL_KEY}
-            
-            for url in urls:
-                print("  Checking: " + url)
-                url_analysis = {'url': url, 'status': 'pending'}
-                
+        deadline = time.time() + self.VT_TIME_BUDGET
+
+        for index, url in enumerate(urls):
+            item = {'url': url, 'verdict': 'NOT_CHECKED'}
+            stats, reason = None, None
+            if index >= self.MAX_URLS:
+                reason = 'Only the first ' + str(self.MAX_URLS) + ' links are scanned'
+            elif time.time() >= deadline:
+                reason = 'Time limit reached'
+            else:
                 try:
-                    # Submit URL
-                    submit_response = requests.post(
-                        'https://www.virustotal.com/api/v3/urls',
-                        data={'url': url},
-                        headers=headers,
-                        timeout=10
-                    )
-                    
-                    if submit_response.status_code == 200:
-                        submit_data = submit_response.json()
-                        url_id = submit_data['data']['id']
-                        
-                        time.sleep(1)
-                        
-                        # Get results
-                        analysis_response = requests.get(
-                            'https://www.virustotal.com/api/v3/urls/' + url_id,
-                            headers=headers,
-                            timeout=10
-                        )
-                        
-                        if analysis_response.status_code == 200:
-                            analysis_data = analysis_response.json()
-                            stats = analysis_data['data']['attributes']['last_analysis_stats']
-                            
-                            malicious = stats.get('malicious', 0)
-                            suspicious = stats.get('suspicious', 0)
-                            harmless = stats.get('harmless', 0)
-                            undetected = stats.get('undetected', 0)
-                            total = malicious + suspicious + harmless + undetected
-                            
-                            url_analysis['status'] = 'completed'
-                            url_analysis['scan_results'] = {
-                                'malicious_vendors': malicious,
-                                'suspicious_vendors': suspicious,
-                                'harmless_vendors': harmless,
-                                'undetected_vendors': undetected,
-                                'total_vendors': total
-                            }
-                            
-                            # Risk assessment
-                            risk_points = 0
-                            severity_level = 'LOW'
-                            
-                            if malicious > 0:
-                                risk_points = 40
-                                severity_level = 'CRITICAL'
-                                url_analysis['threat_level'] = 'MALICIOUS'
-                            elif suspicious > 0:
-                                risk_points = 20
-                                severity_level = 'HIGH'
-                                url_analysis['threat_level'] = 'SUSPICIOUS'
-                            else:
-                                severity_level = 'SAFE'
-                                url_analysis['threat_level'] = 'SAFE'
-                            
-                            url_analysis['risk_assessment'] = {
-                                'risk_points': risk_points,
-                                'severity': severity_level
-                            }
-                            
-                            self.risk_score += risk_points
-                            
-                            print("    Malicious: " + str(malicious))
-                            print("    Suspicious: " + str(suspicious))
-                            print("    Safe: " + str(harmless))
-                    else:
-                        url_analysis['status'] = 'error'
-                        url_analysis['error'] = 'HTTP ' + str(submit_response.status_code)
-                
-                except Exception as url_error:
-                    url_analysis['status'] = 'error'
-                    url_analysis['error'] = str(url_error)
-                
-                api_data['urls_analysis'].append(url_analysis)
-            
-            api_data['status'] = 'completed'
-            
-        except Exception as e:
-            api_data['status'] = 'error'
-            api_data['error'] = str(e)
-            print("  ERROR: " + str(e))
-        
+                    stats, reason = self._scan_url(url, deadline)
+                except Exception as e:
+                    reason = str(e)
+
+            if stats and sum(stats.values()) > 0:
+                bad = stats.get('malicious', 0)
+                odd = stats.get('suspicious', 0)
+                item['malicious_vendors'] = bad
+                item['suspicious_vendors'] = odd
+                item['total_vendors'] = sum(stats.values())
+                # محرك واحد لحاله ممكن يكون إنذار كاذب
+                if bad >= 2:
+                    item['verdict'] = 'MALICIOUS'
+                    self.risk_score += 40
+                elif bad or odd:
+                    item['verdict'] = 'SUSPICIOUS'
+                    self.risk_score += 20
+                else:
+                    item['verdict'] = 'NO_DETECTIONS'
+            else:
+                item['reason'] = reason or 'No result returned'
+                api_data['status'] = 'incomplete'
+
+            print("  URL " + url + " -> " + item['verdict'] + " " + item.get('reason', ''))
+            api_data['urls_analysis'].append(item)
+
         self.report['api_2_virustotal'] = api_data
         return api_data
-    
+
+    def _mx_lookup(self, command, domain):
+        """يرجّع (state، عدد السجلات، سبب) - state: ok / weak / missing / unverified"""
+        try:
+            res = requests.get(
+                'https://api.mxtoolbox.com/api/v1/Lookup/' + command + '/',
+                params={'argument': domain},
+                headers={'Authorization': MXTOOLBOX_KEY},
+                timeout=8)
+            if res.status_code != 200:
+                return 'unverified', 0, 'HTTP ' + str(res.status_code)
+            data = res.json()
+        except Exception as e:
+            return 'unverified', 0, str(e)
+
+        failed = [str(i.get('Name', '')).lower() for i in data.get('Failed') or []]
+        passed = data.get('Passed') or []
+        records = data.get('Information') or []
+        if any('record published' in n for n in failed):
+            return 'missing', 0, ''
+        if not (passed or records or failed or data.get('Warnings')):
+            return 'unverified', 0, 'Empty or timed out response'
+        if command == 'dmarc' and any('polic' in n for n in failed):
+            return 'weak', len(records), ''
+        return 'ok', len(records), ''
+
     def api3_mxtoolbox_headers_check(self, domain):
-        """API #3: MXToolbox - فحص SPF/DKIM/DMARC/MX"""
-        print("\n[API #3] MXToolbox - Email Authentication Headers")
-        
+        """API #3: MXToolbox - فحص SPF/DMARC/MX (DKIM يُقرأ من الهيدرز فقط)"""
+        org = registrable_domain(domain)
+        checks = {}
+        settings = [('spf', 'spf', 'SPF', 15), ('dmarc', 'dmarc', 'DMARC', 15),
+                    ('mx_records', 'mx', 'MX', 20)]
+
+        for key, command, label, points in settings:
+            state, count, reason = self._mx_lookup(command, domain)
+            # الدومين الفرعي بيورث DMARC (وبنتأكد من MX) من الدومين الأساسي
+            if state == 'missing' and command != 'spf' and org != domain:
+                state, count, reason = self._mx_lookup(command, org)
+
+            check = {'check': label, 'state': state, 'valid': state in ('ok', 'weak')}
+            if state == 'missing':
+                check['risk_points'] = points
+                check['interpretation'] = label + ' record is missing'
+            elif state == 'weak':
+                check['risk_points'] = 5
+                check['interpretation'] = label + ' exists but the policy is not enforced'
+            elif state == 'unverified':
+                check['interpretation'] = 'Could not verify ' + label + ' (' + reason + ')'
+            else:
+                check['interpretation'] = label + ' record found'
+            self.risk_score += check.get('risk_points', 0)
+            checks[key] = check
+            print("  " + label + ": " + state + " " + reason)
+
+        unverified = [c['check'] for c in checks.values() if c['state'] == 'unverified']
         api_data = {
             'api_name': 'MXToolbox',
-            'check_type': 'Email Authentication (SPF, DKIM, DMARC, MX)',
-            'status': 'pending',
+            'check_type': 'Email Authentication (SPF, DMARC, MX)',
+            'status': 'incomplete' if unverified else 'completed',
             'domain': domain,
-            'checks': {}
+            'checks': checks
         }
-        
-        try:
-            base_url = 'https://api.mxtoolbox.com/api/v1'
-            
-            # SPF Check
-            print("  Checking SPF Records...")
-            spf_check = {'check': 'SPF', 'status': 'pending'}
-            try:
-                spf_response = requests.get(
-                    base_url + '/spf/' + domain,
-                    params={'apikey': MXTOOLBOX_KEY},
-                    timeout=10
-                )
-                
-                if spf_response.status_code == 200:
-                    spf_data = spf_response.json()
-                    spf_valid = spf_data.get('status') == 'valid'
-                    spf_check['status'] = 'completed'
-                    spf_check['result'] = spf_data.get('status', 'unknown')
-                    spf_check['valid'] = spf_valid
-                    spf_check['interpretation'] = 'SPF record is VALID - Sender domain can be verified' if spf_valid else 'SPF record is MISSING or INVALID - Domain can be spoofed'
-                    
-                    if not spf_valid:
-                        spf_check['risk_points'] = 15
-                        self.risk_score += 15
-                    
-                    print("    SPF: " + spf_data.get('status', 'unknown'))
-                else:
-                    spf_check['status'] = 'error'
-                    spf_check['error'] = 'HTTP ' + str(spf_response.status_code)
-            except Exception as e:
-                spf_check['status'] = 'error'
-                spf_check['error'] = str(e)
-            
-            time.sleep(0.5)
-            
-            # DMARC Check
-            print("  Checking DMARC Policy...")
-            dmarc_check = {'check': 'DMARC', 'status': 'pending'}
-            try:
-                dmarc_response = requests.get(
-                    base_url + '/dmarc/' + domain,
-                    params={'apikey': MXTOOLBOX_KEY},
-                    timeout=10
-                )
-                
-                if dmarc_response.status_code == 200:
-                    dmarc_data = dmarc_response.json()
-                    dmarc_valid = dmarc_data.get('status') == 'valid'
-                    dmarc_check['status'] = 'completed'
-                    dmarc_check['result'] = dmarc_data.get('status', 'unknown')
-                    dmarc_check['valid'] = dmarc_valid
-                    dmarc_check['interpretation'] = 'DMARC policy is VALID - Domain has strong authentication' if dmarc_valid else 'DMARC policy is MISSING or WEAK - Domain lacks proper authentication'
-                    
-                    if not dmarc_valid:
-                        dmarc_check['risk_points'] = 15
-                        self.risk_score += 15
-                    
-                    print("    DMARC: " + dmarc_data.get('status', 'unknown'))
-                else:
-                    dmarc_check['status'] = 'error'
-                    dmarc_check['error'] = 'HTTP ' + str(dmarc_response.status_code)
-            except Exception as e:
-                dmarc_check['status'] = 'error'
-                dmarc_check['error'] = str(e)
-            
-            time.sleep(0.5)
-            
-            # MX Records Check
-            print("  Checking MX Records...")
-            mx_check = {'check': 'MX Records', 'status': 'pending'}
-            try:
-                mx_response = requests.get(
-                    base_url + '/mxlookup/' + domain,
-                    params={'apikey': MXTOOLBOX_KEY},
-                    timeout=10
-                )
-                
-                if mx_response.status_code == 200:
-                    mx_data = mx_response.json()
-                    mx_records = mx_data.get('result', [])
-                    mx_check['status'] = 'completed'
-                    mx_check['records_found'] = len(mx_records)
-                    mx_check['records'] = mx_records[:3] if mx_records else []
-                    mx_check['interpretation'] = str(len(mx_records)) + ' MX record(s) found - Domain can receive emails' if mx_records else 'NO MX RECORDS - Domain cannot receive legitimate emails'
-                    
-                    if len(mx_records) == 0:
-                        mx_check['risk_points'] = 20
-                        self.risk_score += 20
-                    
-                    print("    MX Records: " + str(len(mx_records)))
-                else:
-                    mx_check['status'] = 'error'
-                    mx_check['error'] = 'HTTP ' + str(mx_response.status_code)
-            except Exception as e:
-                mx_check['status'] = 'error'
-                mx_check['error'] = str(e)
-            
-            api_data['status'] = 'completed'
-            api_data['checks'] = {
-                'spf': spf_check,
-                'dmarc': dmarc_check,
-                'mx_records': mx_check
-            }
+        # ما بنعطي علامة صحة إلا إذا قدرنا نفحص الثلاثة
+        if not unverified:
+            missing = {k for k, c in checks.items() if c['state'] == 'missing'}
+            api_data['email_health_score'] = 100 - sum(
+                w for k, w in (('spf', 30), ('dmarc', 30), ('mx_records', 40)) if k in missing)
 
-            # إضافة نقاط الخطورة أيضاً عندما يفشل الاتصال بالـ API نفسه
-            # (عدم القدرة على التحقق = مؤشر خطر بحد ذاته، ويجب ألا يُتجاهل بصمت)
-            if spf_check.get('status') == 'error' and 'risk_points' not in spf_check:
-                spf_check['risk_points'] = 15
-                spf_check['interpretation'] = 'Could not verify SPF (lookup failed) - treated as unverifiable/risky'
-                self.risk_score += 15
-
-            if dmarc_check.get('status') == 'error' and 'risk_points' not in dmarc_check:
-                dmarc_check['risk_points'] = 15
-                dmarc_check['interpretation'] = 'Could not verify DMARC (lookup failed) - treated as unverifiable/risky'
-                self.risk_score += 15
-
-            if mx_check.get('status') == 'error' and 'risk_points' not in mx_check:
-                mx_check['risk_points'] = 20
-                mx_check['interpretation'] = 'Could not verify MX records (lookup failed) - treated as unverifiable/risky'
-                self.risk_score += 20
-
-            # Email Health Score
-            health_score = 100
-            failures = []
-            if not spf_check.get('valid', False):
-                health_score -= 30
-                failures.append('SPF failed')
-            if not dmarc_check.get('valid', False):
-                health_score -= 30
-                failures.append('DMARC failed')
-            if mx_check.get('records_found', 0) == 0:
-                health_score -= 40
-                failures.append('No MX records')
-            
-            api_data['email_health_score'] = health_score
-            api_data['email_health_assessment'] = 'HEALTHY' if health_score >= 70 else 'WEAK' if health_score >= 40 else 'CRITICAL'
-            api_data['health_failures'] = failures
-            
-        except Exception as e:
-            api_data['status'] = 'error'
-            api_data['error'] = str(e)
-            print("  ERROR: " + str(e))
-        
         self.report['api_3_mxtoolbox'] = api_data
         return api_data
-    
+
     def api4_whois_domain_age(self, domain):
         """API #4: WHOIS - فحص عمر النطاق (يكشف نطاقات اليوم الأول Zero-Day)"""
         print("\n[API #4] WHOIS - Domain Age Check")
@@ -1007,13 +906,15 @@ class ComprehensiveEmailAnalyzer:
         }
 
         try:
-            w = whois.whois(domain)
+            w = whois.whois(registrable_domain(domain))
             creation_date = w.creation_date
 
             if isinstance(creation_date, list):
                 creation_date = creation_date[0]
+            if isinstance(creation_date, datetime):
+                creation_date = creation_date.replace(tzinfo=None)
 
-            if not creation_date:
+            if not isinstance(creation_date, datetime):
                 api_data['status'] = 'unknown'
                 api_data['findings'] = {
                     'interpretation': 'Could not determine domain age (no creation date returned)'
@@ -1140,7 +1041,20 @@ class ComprehensiveEmailAnalyzer:
             risk_level = 'LOW'
             color = 'green'
         
+        incomplete = []
+        if self.report['api_1_otx'].get('status') == 'error':
+            incomplete.append('OTX')
+        if self.report['api_2_virustotal'].get('status') == 'incomplete':
+            incomplete.append('Links')
+        if self.report['api_3_mxtoolbox'].get('status') == 'incomplete':
+            incomplete.append('SPF/DMARC/MX')
+        if self.report['api_4_whois'].get('status') != 'completed':
+            incomplete.append('Domain age')
+        if self.report['api_5_attachment'].get('status') in ('error', 'submitted', 'not_configured'):
+            incomplete.append('Attachment')
+
         self.report['overall_assessment'] = {
+            'incomplete_checks': incomplete,
             'risk_level': risk_level,
             'risk_score': self.risk_score,
             'color': color,
@@ -1176,6 +1090,13 @@ class ComprehensiveEmailAnalyzer:
             recommendations.append('Appears to be legitimate communication')
             recommendations.append('Normal email security practices apply')
         
+        if incomplete and risk_level in ('LOW', 'MEDIUM'):
+            recommendations = [r for r in recommendations if not r.startswith('Appears to be')]
+            recommendations.insert(0, 'Some checks did not complete - do not open links or attachments until verified')
+            if risk_level == 'LOW':
+                self.report['overall_assessment']['decision'] = 'NOT VERIFIED - SOME CHECKS DID NOT COMPLETE'
+                self.report['overall_assessment']['summary'] = 'No strong threat indicators found, but the analysis is incomplete.'
+
         self.report['recommendations'] = recommendations
     
     def _interpret_reputation(self, reputation):
@@ -1208,7 +1129,7 @@ class ComprehensiveEmailAnalyzer:
             'CRITICAL': 'DELETE IMMEDIATELY - HIGH CONFIDENCE THIS IS PHISHING',
             'HIGH': 'DO NOT INTERACT - LIKELY PHISHING',
             'MEDIUM': 'CAUTION REQUIRED - VERIFY BEFORE RESPONDING',
-            'LOW': 'SAFE TO INTERACT - APPEARS LEGITIMATE'
+            'LOW': 'NO THREATS DETECTED - STAY CAUTIOUS'
         }
         return decisions.get(risk_level, 'Unknown')
     
@@ -1225,16 +1146,13 @@ class ComprehensiveEmailAnalyzer:
         
         # Step 2: OTX Domain Check
         self.api1_otx_domain_check(domain)
-        time.sleep(1)
-        
+
         # Step 3: VirusTotal URL Check
         urls = self._extract_urls(body)
         self.api2_virustotal_url_check(urls)
-        time.sleep(1)
-        
+
         # Step 4: MXToolbox Headers Check
         self.api3_mxtoolbox_headers_check(domain)
-        time.sleep(1)
 
         # Step 5: WHOIS Domain Age Check
         self.api4_whois_domain_age(domain)
