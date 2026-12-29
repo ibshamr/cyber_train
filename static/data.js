@@ -2697,6 +2697,79 @@ const trainingModules = {
             </div>
         `
     },
+    checks: {
+        title: "What Does the Tool Check?",
+        content: `
+            <h4>Every check, explained</h4>
+            <div class="scenario-box"><strong>SPF</strong><br>
+                What it is: A DNS record listing the servers allowed to send mail for a domain. It is checked against the return (bounce) address.<br>
+                Why we check it: A server that is not listed may be forging the sender.<br>
+                Score: missing record +5, failed for this message +15
+            </div>
+            <div class="scenario-box"><strong>DKIM</strong><br>
+                What it is: A digital signature added to the message.<br>
+                Why we check it: It shows the signed content was not changed and which domain signed it. Read from the raw headers only.<br>
+                Score: failed +15
+            </div>
+            <div class="scenario-box"><strong>DMARC</strong><br>
+                What it is: A domain policy that ties SPF and DKIM to the From address you see.<br>
+                Why we check it: It tells receivers what to do with forged mail.<br>
+                Score: missing +15, policy not enforced +5, failed +15
+            </div>
+            <div class="scenario-box"><strong>MX records</strong><br>
+                What it is: The mail servers that receive mail for a domain.<br>
+                Why we check it: A sender domain that cannot receive mail is unusual.<br>
+                Score: missing +20
+            </div>
+            <div class="scenario-box"><strong>WHOIS (domain age)</strong><br>
+                What it is: Public registration data of a domain.<br>
+                Why we check it: Phishing domains are often very new.<br>
+                Score: under 30 days +30, under 6 months +15, unknown +10
+            </div>
+            <div class="scenario-box"><strong>OTX AlienVault</strong><br>
+                What it is: A shared database of threat reports.<br>
+                Why we check it: The domain may already be reported by researchers.<br>
+                Score: up to +60
+            </div>
+            <div class="scenario-box"><strong>VirusTotal links</strong><br>
+                What it is: Many security engines check each link (first 3 links).<br>
+                Why we check it: Links can lead to fake login pages or malware.<br>
+                Score: malicious (2+ engines) +40, suspicious +20
+            </div>
+            <div class="scenario-box"><strong>VirusTotal attachment</strong><br>
+                What it is: The file fingerprint (SHA256) is looked up; unknown files are uploaded.<br>
+                Why we check it: Attachments can carry malware.<br>
+                Score: malicious +50, suspicious +25, unknown +10
+            </div>
+            <div class="scenario-box"><strong>Lookalike domain</strong><br>
+                What it is: A spelling trick such as paypa1.com or paypal-secure.net.<br>
+                Why we check it: It imitates a brand you trust.<br>
+                Score: +35
+            </div>
+            <div class="scenario-box"><strong>Homograph</strong><br>
+                What it is: Letters from another alphabet that look like English letters.<br>
+                Why we check it: The address looks right but is a different domain.<br>
+                Score: +30
+            </div>
+            <div class="scenario-box"><strong>Display name</strong><br>
+                What it is: The name shown before the address.<br>
+                Why we check it: Anyone can write any name there.<br>
+                Score: +25
+            </div>
+            <div class="scenario-box"><strong>Reply-To</strong><br>
+                What it is: The address your reply is sent to.<br>
+                Why we check it: A different domain may capture your reply.<br>
+                Score: +20
+            </div>
+            <div class="scenario-box"><strong>Message wording</strong><br>
+                What it is: Urgent phrases, generic greetings and some spelling mistakes.<br>
+                Why we check it: Pressure makes people act without thinking.<br>
+                Score: up to +28
+            </div>
+            <p><strong>Risk level:</strong> 0-14 LOW, 15-29 MEDIUM, 30-49 HIGH, 50-100 CRITICAL. A LOW result is not a guarantee.</p>
+            <p><strong>Raw headers in Gmail:</strong> open the email, three dots, Show original, Copy to clipboard.</p>
+        `
+    },
     spoofing: {
         title: "Email Spoofing - Real-World Scenarios",
         content: `

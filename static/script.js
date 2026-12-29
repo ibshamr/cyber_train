@@ -5,6 +5,7 @@ let currentExamLevel = null;
 let currentExamQuestions = [];
 let currentQuestionIndex = 0;
 let examAnswers = [];
+let examPageTemplate = null;
 let isAdmin = localStorage.getItem('isAdmin') === 'true' || false;
 
 document.addEventListener('DOMContentLoaded', function() {
@@ -18,6 +19,7 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 // =============== PAGE MANAGEMENT ===============
+// يعرض صفحة وحدة ويخفي الباقي (الموقع صفحة واحدة)
 function showPage(pageId) {
     // Hide all pages
     document.querySelectorAll('.page').forEach(page => {
@@ -34,6 +36,7 @@ function showPage(pageId) {
     updateNavbar();
 }
 
+// يبدّل بين أقسام لوحة الموظف
 function showSection(sectionId) {
     document.querySelectorAll('.section').forEach(section => {
         section.classList.add('hidden');
@@ -49,6 +52,7 @@ function showSection(sectionId) {
     }
 }
 
+// يغيّر القائمة العلوية حسب حالة الدخول
 function updateNavbar() {
     const navMenu = document.getElementById('navMenu');
     
@@ -69,6 +73,7 @@ function updateNavbar() {
 }
 
 // =============== AUTHENTICATION ===============
+// يرسل بيانات التسجيل للسيرفر بعد فحص قوة كلمة المرور
 function handleRegister(event) {
     event.preventDefault();
     
@@ -80,6 +85,11 @@ function handleRegister(event) {
         return;
     }
     
+    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9\s]/.test(password)) {
+        alert('Password must be at least 8 characters and include letters, numbers and symbols');
+        return;
+    }
+
     fetch('/api/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -115,6 +125,7 @@ function handleRegister(event) {
     });
 }
 
+// يرسل بيانات الدخول ويقرر يعرض التعهد أو لوحة الموظف
 function handleLogin(event) {
     event.preventDefault();
     
@@ -162,6 +173,7 @@ function handleLogin(event) {
     });
 }
 
+// يرسل موافقة التعهد
 function submitPledge() {
     const checkbox = document.getElementById('pledgeCheckbox');
     if (!checkbox.checked) {
@@ -188,6 +200,7 @@ function submitPledge() {
     });
 }
 
+// دخول الأدمن
 function handleAdminLogin(event) {
     event.preventDefault();
     
@@ -234,6 +247,7 @@ function handleAdminLogin(event) {
     });
 }
 
+// تسجيل الخروج ومسح البيانات من المتصفح
 function logout() {
     fetch('/api/logout', { method: 'POST' });
     currentUser = null;
@@ -246,6 +260,7 @@ function logout() {
 }
 
 // =============== EMAIL ANALYSIS ===============
+// ينظف النص قبل عرضه لمنع ثغرة XSS
 function escapeHtml(str) {
     const div = document.createElement('div');
     div.textContent = str == null ? '' : String(str);
@@ -254,6 +269,7 @@ function escapeHtml(str) {
 
 // Reads a <input type="file"> as a base64 string (without the data: prefix)
 // so it can be sent inside the existing JSON-based /api/check-email call.
+// يحوّل المرفق لنص حتى ينبعت للسيرفر
 function readFileAsBase64(fileInput) {
     return new Promise((resolve) => {
         const file = fileInput && fileInput.files && fileInput.files[0];
@@ -269,6 +285,7 @@ function readFileAsBase64(fileInput) {
     });
 }
 
+// يجمع بيانات الإيميل ويرسلها للفحص (الموظف)
 async function analyzeEmail() {
     const sender = document.getElementById('senderEmail').value;
     const subject = document.getElementById('emailSubject').value;
@@ -306,6 +323,7 @@ async function analyzeEmail() {
 
 // Admin's own Email Checker - same backend endpoint, separate form/result
 // element IDs so it doesn't interfere with the employee tool.
+// نفس الفحص من لوحة الأدمن
 async function adminAnalyzeEmail() {
     const sender = document.getElementById('adminSenderEmail').value;
     const subject = document.getElementById('adminEmailSubject').value;
@@ -341,6 +359,98 @@ async function adminAnalyzeEmail() {
     }
 }
 
+// نص بالإنجليزي أو العربي حسب لغة الموقع
+function L(en, ar) {
+    return currentLang === 'ar' ? `<span class="notranslate" translate="no">${ar}</span>` : en;
+}
+
+// صندوق "ليش؟" اللي بيظهر تحت كل نتيجة
+function why(text) {
+    return `<p style="color:#ccc; margin-top:0.5rem; border-top:1px dashed #555; padding-top:0.5rem;"><strong>${L('Why?', 'ليش؟')}</strong> ${text}</p>`;
+}
+
+// يبني شرح كل قسم + تفصيل من وين إجت النقاط
+function explainReport(report) {
+    const otx = report.api_1_otx || {};
+    const vt = report.api_2_virustotal || {};
+    const mx = report.api_3_mxtoolbox || {};
+    const age = report.api_4_whois || {};
+    const file = report.api_5_attachment || {};
+    const adv = report.advanced_checks || {};
+    const pat = report.pattern_analysis || {};
+    const points = [];
+    const add = (p, en, ar) => { if (p > 0) points.push(`<li><strong>+${p}</strong> ${L(en, ar)}</li>`); };
+    const out = {};
+
+    const otxPoints = (otx.risk_assessment || {}).risk_points || 0;
+    add(otxPoints, 'Sender domain appears in threat intelligence data', 'دومين المرسل ظاهر بقواعد بيانات التهديدات');
+    out.otx = otx.status !== 'completed'
+        ? why(L('This check did not finish, so it tells us nothing either way.', 'الفحص ما اكتمل، فما بنقدر نحكم منه لا سلباً ولا إيجاباً.'))
+        : why(otxPoints
+            ? L('Security researchers have reported this domain. Treat the email with suspicion.', 'باحثين أمنيين بلّغوا عن هاد الدومين، فتعامل مع الإيميل بحذر.')
+            : L('No researcher report adds risk. A brand new attack domain can still look clean here.', 'ما في بلاغات بتزيد الخطورة، بس دومين الهجوم الجديد ممكن يطلع نظيف.'));
+
+    const items = vt.urls_analysis || [];
+    items.forEach(i => {
+        add(i.verdict === 'MALICIOUS' ? 40 : i.verdict === 'SUSPICIOUS' ? 20 : 0,
+            'A link was flagged by security vendors', 'رابط صنّفته محركات الحماية كخطر أو مشبوه');
+    });
+    const has = v => items.some(i => i.verdict === v);
+    out.links = why(!items.length
+        ? L('No link was found in the text you pasted.', 'ما في رابط بالنص اللي لصقته.')
+        : has('MALICIOUS') ? L('Several security engines know a link as malicious. Opening it may steal your password or infect your device.', 'أكثر من محرك حماية بيعرف الرابط كخبيث. فتحه ممكن يسرق كلمة مرورك أو يصيب جهازك.')
+        : has('SUSPICIOUS') ? L('At least one engine is worried about a link. Do not open it before asking IT.', 'محرك واحد على الأقل شاكك برابط. ما تفتحه قبل ما تسأل الـ IT.')
+        : has('NOT_CHECKED') ? L('Some links were not checked. Unchecked does not mean safe.', 'في روابط ما انفحصت، وعدم الفحص ما يعني إنها آمنة.')
+        : L('No engine flagged the links. This lowers the risk but does not guarantee safety.', 'ولا محرك أشّر على الروابط. هاد بيقلل الخطر بس ما بيضمن الأمان.'));
+
+    const checks = Object.values(mx.checks || {});
+    checks.forEach(c => add(c.risk_points || 0, c.interpretation, `مشكلة بسجل ${c.check}`));
+    out.auth = why(mx.status !== 'completed'
+        ? L('Some DNS records could not be verified, so no points were added for them.', 'بعض السجلات ما قدرنا نتحقق منها، فما أضفنا نقاط عليها.')
+        : checks.some(c => c.risk_points)
+            ? L('SPF, DMARC and MX help prove a domain is set up properly. A missing or weak record makes forging easier, but alone it does not prove phishing.', 'سجلات SPF وDMARC وMX بتدل إن الدومين مضبوط. غيابها أو ضعفها بيسهّل التزوير، بس لحاله ما بيثبت إنه تصيّد.')
+            : L('The domain has the needed email protection records, or this message passed verification.', 'سجلات الحماية موجودة، أو الرسالة نفسها نجحت بالتحقق.'));
+
+    const agePoints = (age.risk_assessment || {}).risk_points || 0;
+    add(agePoints, 'Domain is new or its age is unknown', 'الدومين جديد أو عمره غير معروف');
+    out.age = why(age.status === 'error'
+        ? L('The registration date could not be read.', 'ما قدرنا نقرأ تاريخ تسجيل الدومين.')
+        : agePoints
+            ? L('Attackers often register domains just before an attack, so a new domain is a warning sign.', 'المهاجمين غالباً بيسجلوا الدومين قبل الهجوم بفترة قصيرة، فالدومين الجديد علامة تحذير.')
+            : L('The domain has existed for a while. Old domains can still be hacked and misused.', 'الدومين موجود من فترة، بس حتى القديم ممكن ينخترق ويُساء استخدامه.'));
+
+    const found = pat.patterns_found || {};
+    const words = [].concat(found.urgency_keywords || [], found.generic_greetings || [], found.grammar_errors || []);
+    add(pat.risk_points || 0, 'Suspicious wording in the message', 'صياغة مشبوهة بنص الرسالة');
+    out.content = why(words.length
+        ? `${L('These phrases are common in phishing, which pushes you to act without thinking:', 'هاي العبارات شائعة بالتصيّد اللي بيستعجلك عشان ما تفكر:')} ${escapeHtml(words.join(', '))}`
+        : L('None of the listed urgency phrases, generic greetings or spelling mistakes were found (English list only).', 'ما لقينا عبارات استعجال أو تحية عامة أو أخطاء إملائية من القائمة (القائمة إنجليزية بس).'));
+
+    add((adv.typosquatting || {}).risk_points || 0, 'Domain imitates a known brand', 'الدومين بيقلّد شركة معروفة');
+    add((adv.homograph || {}).risk_points || 0, 'Domain uses lookalike letters', 'الدومين فيه حروف شبيهة من لغة ثانية');
+    add((adv.display_name_spoofing || {}).risk_points || 0, 'Sender name does not match its domain', 'اسم المرسل ما بيطابق الدومين');
+    add((adv.auth_failures || []).length * 15, 'The message failed sender authentication', 'الرسالة فشلت بالتحقق من المرسل');
+    add((adv.reply_to_mismatch || {}).is_suspicious ? 20 : 0, 'Replies go to a different domain', 'الرد بيروح لدومين مختلف');
+    const flagged = (adv.typosquatting || {}).is_suspicious || (adv.homograph || {}).is_suspicious ||
+        (adv.display_name_spoofing || {}).is_suspicious || (adv.reply_to_mismatch || {}).is_suspicious ||
+        (adv.auth_failures || []).length;
+    out.advanced = why(flagged
+        ? L('These are direct signs that someone may be pretending to be another sender.', 'هاي علامات مباشرة إنه حدا ممكن يكون منتحل شخصية مرسل ثاني.')
+        : L('No sign of imitation was found by these rules.', 'ما لقينا علامات انتحال حسب هاي القواعد.'));
+
+    add(file.risk_points || 0, 'The attachment is dangerous or unknown', 'المرفق خطير أو غير معروف');
+    out.file = why(file.risk_points
+        ? L('Attachments are a common way to deliver malware. Do not open it.', 'المرفقات طريقة شائعة لنشر البرمجيات الخبيثة، فلا تفتحه.')
+        : L('The result depends on whether security engines know this exact file.', 'النتيجة بتعتمد على معرفة محركات الحماية بهاد الملف بالذات.'));
+
+    out.score = why((points.length
+        ? `<ul style="margin-left:20px;">${points.join('')}</ul>`
+        : L('No check added any points.', 'ولا فحص أضاف نقاط.')) +
+        `<br>${L('Levels: 0-14 LOW, 15-29 MEDIUM, 30-49 HIGH, 50-100 CRITICAL.', 'المستويات: 0-14 منخفض، 15-29 متوسط، 30-49 مرتفع، 50-100 حرج.')}`);
+    return out;
+}
+
+// يعرض تقرير الفحص على الشاشة
 function displayEmailAnalysis(report, resultBoxId) {
     const resultBox = document.getElementById(resultBoxId || 'emailResult');
 
@@ -350,6 +460,7 @@ function displayEmailAnalysis(report, resultBoxId) {
         return;
     }
 
+    const reasons = explainReport(report);
     const assessment = report.overall_assessment;
     const riskLevel = assessment.risk_level || 'UNKNOWN';
     const riskScore = assessment.risk_score ?? 0;
@@ -409,6 +520,7 @@ function displayEmailAnalysis(report, resultBoxId) {
             <strong>Advanced Spoofing Detection:</strong>
             ${advLines.length ? `<ul style="margin-left: 20px;">${advLines.join('')}</ul>` : '<p>No lookalike-domain, display-name, or header authentication red flags found.</p>'}
             ${advNote}
+            ${reasons.advanced}
         </div>
     `;
 
@@ -427,6 +539,7 @@ function displayEmailAnalysis(report, resultBoxId) {
         attachmentHTML = `
         <div class="result-detail">
             <strong>Attachment (${escapeHtml(attachment.filename || 'file')}):</strong> ${line}
+            ${reasons.file}
         </div>`;
     }
 
@@ -455,6 +568,7 @@ function displayEmailAnalysis(report, resultBoxId) {
         <div class="result-detail">
             <strong>Risk Level:</strong> <span class="${riskClass}">${riskLevel}</span>
             (${riskScore}/100)
+            ${reasons.score}
         </div>
         <div class="result-detail">
             <strong>Decision:</strong> ${assessment.decision || ''}
@@ -471,23 +585,28 @@ function displayEmailAnalysis(report, resultBoxId) {
         <div class="result-detail">
             <strong>OTX AlienVault:</strong> ${otx.status || 'N/A'}
             ${otx.findings ? ' - ' + (otx.findings.reputation_interpretation || '') : ''}
+            ${reasons.otx}
         </div>
         <div class="result-detail">
             <strong>VirusTotal:</strong> ${vt.status || 'N/A'}
             ${vt.urls_found !== undefined ? ' - URLs found: ' + vt.urls_found : ''}
             ${linksHTML ? `<ul style="margin-left: 20px;">${linksHTML}</ul>` : ''}
+            ${reasons.links}
         </div>
         <div class="result-detail">
             <strong>Email Authentication (MXToolbox):</strong> ${mxt.status || 'N/A'}
             ${mxt.email_health_score !== undefined ? ' - Health Score: ' + mxt.email_health_score + '/100' : ''}
             ${authHTML ? `<ul style="margin-left: 20px;">${authHTML}</ul>` : ''}
+            ${reasons.auth}
         </div>
         <div class="result-detail">
             <strong>Domain Age (WHOIS):</strong> ${whoisInfo.status || 'N/A'}
             ${whoisInfo.findings && whoisInfo.findings.age_days !== undefined ? ' - ' + whoisInfo.findings.age_days + ' days old' : ''}
+            ${reasons.age}
         </div>
         <div class="result-detail">
             <strong>Content Patterns:</strong> ${patterns.severity || 'N/A'}
+            ${reasons.content}
         </div>
         ${advancedHTML}
         ${attachmentHTML}
@@ -501,6 +620,7 @@ function displayEmailAnalysis(report, resultBoxId) {
 }
 
 // =============== TRAINING ===============
+// يعرض محتوى وحدة تدريبية
 function showTrainingModule(moduleId) {
     const module = trainingModules[moduleId];
     const trainingModule = document.getElementById('trainingModule');
@@ -516,6 +636,7 @@ function showTrainingModule(moduleId) {
     }
 }
 
+// يعرض السيناريوهات التدريبية
 function showSpoofingScenarios() {
     document.getElementById('trainingModule').classList.add('hidden');
     const scenariosContainer = document.getElementById('scenariosContainer');
@@ -550,6 +671,7 @@ function showSpoofingScenarios() {
 }
 
 // =============== EXAMS ===============
+// يبدأ الامتحان من جديد (أول مرة أو إعادة)
 function startExam(level) {
     if (!currentUser) {
         alert('Please login to take exams');
@@ -565,6 +687,14 @@ function startExam(level) {
         currentExamType = 'General Exam';
     }
     
+    // نرجّع صفحة الامتحان لشكلها الأصلي لأنه شاشة النتيجة بتستبدل محتواها
+    const examPage = document.getElementById('exam-page');
+    if (examPageTemplate === null) {
+        examPageTemplate = examPage.innerHTML;
+    } else {
+        examPage.innerHTML = examPageTemplate;
+    }
+
     currentExamLevel = level;
     currentQuestionIndex = 0;
     examAnswers = [];
@@ -573,6 +703,15 @@ function startExam(level) {
     loadQuestion();
 }
 
+// خروج من الامتحان بدون حفظ مع إمكانية الإعادة
+function exitExam() {
+    if (!confirm('Leave the exam? Your answers will not be saved. You can retake it later.')) return;
+    examAnswers = [];
+    showPage('dashboard');
+    showSection('exams');
+}
+
+// يعرض السؤال الحالي وشريط التقدم
 function loadQuestion() {
     if (currentQuestionIndex >= currentExamQuestions.length) {
         finishExam();
@@ -604,6 +743,7 @@ function loadQuestion() {
     });
 }
 
+// يحفظ الإجابة المختارة
 function selectAnswer(index) {
     document.querySelectorAll('.answer-option').forEach((option, i) => {
         option.classList.toggle('selected', i === index);
@@ -611,6 +751,7 @@ function selectAnswer(index) {
     examAnswers[currentQuestionIndex] = index;
 }
 
+// ينتقل للسؤال التالي بعد التأكد من الإجابة
 function nextQuestion() {
     if (examAnswers[currentQuestionIndex] === undefined) {
         alert('Please select an answer');
@@ -620,6 +761,7 @@ function nextQuestion() {
     loadQuestion();
 }
 
+// يحسب العلامة (النجاح من 60%)
 function finishExam() {
     let score = 0;
     currentExamQuestions.forEach((question, index) => {
@@ -643,6 +785,7 @@ function finishExam() {
     showExamResult(score, currentExamQuestions.length, percentage, passed);
 }
 
+// يرسل النتيجة للسيرفر
 function saveExamResult(result) {
     if (!currentUser) return;
     
@@ -658,6 +801,7 @@ function saveExamResult(result) {
     .catch(err => console.error('Save exam error:', err));
 }
 
+// يعرض النتيجة وزر الإعادة
 function showExamResult(score, total, percentage, passed) {
     const status = passed ? 'PASSED ✓' : 'FAILED ✗';
     const statusColor = passed ? 'var(--success)' : 'var(--danger)';
@@ -680,6 +824,7 @@ function showExamResult(score, total, percentage, passed) {
                 <div class="result-detail">
                     <strong>Exam Type:</strong> ${currentExamType}
                 </div>
+                <button onclick="startExam(currentExamLevel)" class="btn btn-primary" style="margin-top: 2rem;">Retake Exam</button>
                 <button onclick="showPage('dashboard'); showSection('exams')" class="btn btn-primary" style="margin-top: 2rem;">Back to Dashboard</button>
             </div>
         </div>
@@ -687,6 +832,7 @@ function showExamResult(score, total, percentage, passed) {
 }
 
 // =============== RESULTS ===============
+// يجيب نتائج الموظف السابقة
 function loadUserResults() {
     if (!currentUser) {
         alert('Please login to view results');
@@ -719,6 +865,7 @@ function loadUserResults() {
 }
 
 // =============== ADMIN PANEL ===============
+// يعبّي جداول لوحة الأدمن
 function loadAdminPanel() {
     console.log('Loading admin panel, isAdmin =', isAdmin);
     
@@ -808,6 +955,7 @@ function loadAdminPanel() {
     showPage('admin-dashboard');
 }
 
+// يبدّل تبويبات الأدمن
 function switchAdminTab(tab) {
     // Hide all tabs
     document.querySelectorAll('.admin-tab-content').forEach(el => el.style.display = 'none');
@@ -823,6 +971,7 @@ function switchAdminTab(tab) {
     event.target.style.color = '#00ff88';
 }
 
+// يعرض بطاقات الامتحانات للأدمن
 function loadAdminExams() {
     const container = document.getElementById('adminExamsContainer');
     if (!container) return;
@@ -853,6 +1002,7 @@ function loadAdminExams() {
     container.innerHTML = examsHTML;
 }
 
+// يعرض بطاقات التدريب للأدمن
 function loadAdminTraining() {
     const container = document.getElementById('adminTrainingContainer');
     if (!container) return;
@@ -865,6 +1015,7 @@ function loadAdminTraining() {
         { icon: '🌐', name: 'Network Security', desc: 'Protocols & Network Threats' },
         { icon: '💻', name: 'Operating Systems', desc: 'OS Security Concepts' },
         { icon: '📧', name: 'Email Security', desc: 'Spoofing & Phishing Detection' },
+        { icon: '🔍', name: 'What the Tool Checks', desc: 'SPF, DKIM, DMARC, WHOIS and more' },
         { icon: '🎓', name: 'Training Scenarios', desc: '50 Real-World Cases' }
     ];
     
@@ -881,6 +1032,7 @@ function loadAdminTraining() {
     container.innerHTML = trainingHTML;
 }
 
+// يتحقق إنك أدمن قبل فتح اللوحة
 function showAdminPanel() {
     console.log('showAdminPanel called, isAdmin =', isAdmin);
     
@@ -921,6 +1073,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // Shuffle function for randomizing answers (optional)
+// خلط الخيارات (دالة اختيارية غير مستخدمة حالياً)
 function shuffleAnswers(questions) {
     return questions.map(q => ({
         ...q,
@@ -929,6 +1082,7 @@ function shuffleAnswers(questions) {
 }
 
 // Helper function for language
+// يجيب النص المترجم حسب اللغة
 function t(key) {
     if (typeof translations === 'undefined') {
         return key;
@@ -945,6 +1099,7 @@ function t(key) {
 //         ...existing code...
 //         driveGoogleTranslate(lang);
 //     }
+// يشغّل ترجمة Google المخفية للعربي
 function driveGoogleTranslate(lang, attemptsLeft) {
     if (attemptsLeft === undefined) attemptsLeft = 20;
     const select = document.querySelector('select.goog-te-combo');

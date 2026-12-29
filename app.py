@@ -44,6 +44,7 @@ CORS(app)
 # Global safety net: guarantees every /api/ route returns valid JSON even if
 # it crashes unexpectedly or a malformed request hits it, instead of Flask's
 # default HTML error page (which breaks frontend response.json() calls).
+# معالج أخطاء عام: يرجّع JSON بدل صفحة HTML حتى الواجهة ما تنكسر
 @app.errorhandler(Exception)
 def handle_uncaught_exception(e):
     if isinstance(e, HTTPException):
@@ -83,6 +84,7 @@ else:
 
 class _PGResult:
     """Wraps a psycopg2 cursor (its lastrowid is read-only) and adds lastrowid."""
+    # يجهّز التقرير الفارغ وعدّاد نقاط الخطورة لكل عملية فحص
     def __init__(self, cur, lastrowid=None):
         self._cur = cur
         self.lastrowid = lastrowid
@@ -119,6 +121,7 @@ class _PGConn:
         self._conn.close()
 
 
+# يفتح اتصال قاعدة البيانات: PostgreSQL إذا في DATABASE_URL وإلا SQLite
 def get_db():
     if USE_PG:
         return _PGConn(psycopg2.connect(DATABASE_URL))
@@ -126,6 +129,7 @@ def get_db():
     db.row_factory = sqlite3.Row
     return db
 
+# ينشئ الجداول أول مرة (مستخدمين، نتائج، فحوصات، تعهدات)
 def init_db():
     if USE_PG:
         return  # tables already created on Neon
@@ -189,10 +193,12 @@ def init_db():
 # تنشئ الجداول فور تحميل الملف (يشتغل مع Gunicorn ومع python app.py على حد سواء)
 init_db()
 
+# يعرض الصفحة الرئيسية للموقع
 @app.route('/')
 def index():
     return render_template('index.html')
 
+# تسجيل موظف جديد: يتحقق من قوة كلمة المرور ويخزنها مشفرة (hash)
 @app.route('/api/register', methods=['POST'])
 def register():
     data = request.json
@@ -201,6 +207,12 @@ def register():
 
     if not username or not password:
         return jsonify({'success': False, 'message': 'Username and password are required'}), 400
+
+    # شرط قوة كلمة المرور (الفحص بالسيرفر لأنه فحص المتصفح ممكن يتجاوزه أي حدا)
+    if (len(password) < 8 or not re.search(r'[A-Za-z]', password)
+            or not re.search(r'[0-9]', password) or not re.search(r'[^A-Za-z0-9\s]', password)):
+        return jsonify({'success': False, 'message':
+                        'Password must be at least 8 characters and include letters, numbers and symbols'}), 400
 
     password_hash = generate_password_hash(password)
 
@@ -228,6 +240,7 @@ def register():
     finally:
         db.close()
 
+# تسجيل الدخول: يقارن كلمة المرور بالنسخة المشفرة ويفتح جلسة (session)
 @app.route('/api/login', methods=['POST'])
 def login():
     data = request.json
@@ -267,6 +280,7 @@ def login():
     else:
         return jsonify({'success': False, 'message': 'Invalid credentials'}), 401
 
+# يحفظ موافقة الموظف على التعهد الأمني مع الوقت وعنوان IP
 @app.route('/api/accept-pledge', methods=['POST'])
 def accept_pledge():
     if 'user_id' not in session:
@@ -295,6 +309,7 @@ def accept_pledge():
     db.close()
     return jsonify({'success': True, 'message': 'Pledge accepted'})
 
+# دخول الأدمن ببيانات من متغيرات البيئة حتى ما تكون مكتوبة بالكود
 @app.route('/api/admin-login', methods=['POST'])
 def admin_login():
     data = request.json
@@ -309,6 +324,7 @@ def admin_login():
 
 # =============== COMPREHENSIVE EMAIL ANALYSIS ENGINE ===============
 
+# يستخرج الدومين الأساسي من الدومين الفرعي
 def registrable_domain(domain):
     """mail.emochi.com -> emochi.com ، mail.example.com.jo -> example.com.jo"""
     parts = domain.lower().strip('.').split('.')
@@ -339,6 +355,7 @@ class ComprehensiveEmailAnalyzer:
             'recommendations': []
         }
     
+    # يستخرج العنوان والاسم المعروض والدومين من خانة المرسل
     def analyze_sender_email(self, sender):
         """تحليل بيانات البريل من المُرسل"""
         # تنظيف الإيميل من علامات < > ومسافات زائدة، تحسباً للصق رأس بريد كامل
@@ -399,6 +416,7 @@ class ComprehensiveEmailAnalyzer:
         'the', 'get', 'new'
     }
 
+    # يحسب عدد الأحرف المختلفة بين كلمتين (لكشف الأخطاء المقصودة)
     @staticmethod
     def _levenshtein(a, b):
         if a == b:
@@ -413,6 +431,7 @@ class ComprehensiveEmailAnalyzer:
             prev = curr
         return prev[-1]
 
+    # يكشف الدومينات اللي بتقلّد شركات معروفة
     def detect_typosquatting(self, domain):
         """يكشف الأخطاء الإملائية بالدومين، واسم البراند المحشور داخل دومين غريب"""
         result = {'is_suspicious': False, 'matched_brand': None, 'distance': None}
@@ -442,6 +461,7 @@ class ComprehensiveEmailAnalyzer:
                     return result
         return result
 
+    # يكشف الحروف من أبجديات ثانية اللي بتشبه الإنجليزية
     def detect_homograph(self, domain):
         """يكشف حروف من أبجديات ثانية (سيريلية/يونانية) تشبه اللاتينية بصرياً بالدومين"""
         scripts_found = set()
@@ -460,6 +480,7 @@ class ComprehensiveEmailAnalyzer:
                 scripts_found.add('Other non-Latin')
         return {'is_suspicious': len(scripts_found) > 0, 'scripts_found': list(scripts_found)}
 
+    # يكشف اسم عرض فيه اسم شركة والدومين مش إلها
     def check_display_name_spoofing(self, display_name, domain):
         """لو اسم العرض فيه اسم براند بس الدومين الفعلي مختلف تماماً"""
         result = {'is_suspicious': False, 'claimed_brand': None}
@@ -473,6 +494,7 @@ class ComprehensiveEmailAnalyzer:
                 break
         return result
 
+    # يقرأ نتائج SPF وDKIM وDMARC وReply-To من الهيدرز الخام
     def parse_raw_headers(self, raw_headers):
         """يقرأ Authentication-Results (اللي سيرفر البريد الحقيقي حسبها وقت الاستلام - أدق من إعادة الفحص لاحقاً) وباقي الهيدرز"""
         result = {
@@ -484,6 +506,9 @@ class ComprehensiveEmailAnalyzer:
         if not result['provided']:
             return result
 
+        # الهيدرز بتنتهي عند أول سطر فاضي، وكل ما بعده نص الرسالة
+        raw_headers = re.split(r'\r?\n[ \t]*\r?\n', raw_headers.lstrip(), maxsplit=1)[0]
+
         # Gmail يكتب النتيجة على عدة أسطر: ناخذ كل شي لحد بداية الهيدر التالي
         auth_match = re.search(
             r'^[ \t]*Authentication-Results:(.*?)(?=^[A-Za-z][A-Za-z0-9-]*:|\Z)',
@@ -491,9 +516,15 @@ class ComprehensiveEmailAnalyzer:
         if auth_match:
             block = auth_match.group(1)
             for mech in ['spf', 'dkim', 'dmarc']:
-                m = re.search(r'\b' + mech + r'\s*=\s*(\w+)', block, re.IGNORECASE)
+                found = [v.lower() for v in re.findall(r'\b' + mech + r'\s*=\s*(\w+)', block, re.IGNORECASE)]
+                if found:
+                    # ممكن يكون في أكثر من توقيع DKIM: نجاح واحد بيكفي
+                    result['auth_results'][mech] = 'pass' if 'pass' in found else found[0]
+            for key, pattern in (('mailfrom', r'smtp\.mailfrom="?([^";\s]+)'),
+                                 ('header_from', r'header\.from="?([^";\s]+)')):
+                m = re.search(pattern, block, re.IGNORECASE)
                 if m:
-                    result['auth_results'][mech] = m.group(1).lower()
+                    result[key + '_domain'] = m.group(1).split('@')[-1].lower()
 
         reply_match = re.search(r'Reply-To:\s*.*?<?([^\s<>\r\n]+@[^\s<>\r\n]+)>?', raw_headers, re.IGNORECASE)
         if reply_match:
@@ -502,6 +533,39 @@ class ComprehensiveEmailAnalyzer:
         result['received_hop_count'] = len(re.findall(r'^Received:', raw_headers, re.IGNORECASE | re.MULTILINE))
         return result
 
+    # إذا الرسالة نجحت بالتحقق لنفس الدومين نلغي نقاط فحص DNS المقابلة
+    def apply_header_results(self, domain, headers):
+        """نتيجة التحقق الفعلية للرسالة أدق من فحص DNS، إذا كانت لنفس دومين المرسل"""
+        mx = self.report.get('api_3_mxtoolbox') or {}
+        checks = mx.get('checks')
+        if not checks:
+            return
+        results = headers['auth_results']
+        org = registrable_domain(domain)
+
+        def same_org(key):
+            other = headers.get(key)
+            return bool(other) and registrable_domain(other) == org
+
+        verified = []
+        if results.get('dmarc') == 'pass' and same_org('header_from_domain'):
+            verified = ['spf', 'dmarc']
+        elif results.get('spf') == 'pass' and same_org('mailfrom_domain'):
+            verified = ['spf']
+
+        for key in verified:
+            check = checks[key]
+            self.risk_score -= check.pop('risk_points', 0)
+            check.update(state='ok', valid=True,
+                         interpretation=check['check'] + ': verified for this email (message headers)')
+
+        if verified and not any(c['state'] == 'unverified' for c in checks.values()):
+            mx['status'] = 'completed'
+            missing = {k for k, c in checks.items() if c['state'] == 'missing'}
+            mx['email_health_score'] = 100 - sum(
+                w for k, w in (('spf', 30), ('dmarc', 30), ('mx_records', 40)) if k in missing)
+
+    # يشغّل الفحوصات المحلية ويضيف نقاطها
     def run_advanced_checks(self, domain, display_name, raw_headers):
         """فحوصات إضافية ما بتعتمد على أي قاعدة بيانات تهديدات معروفة سلفاً - بتشتغل حتى على دومين جديد بالكامل"""
         checks = {}
@@ -528,10 +592,13 @@ class ComprehensiveEmailAnalyzer:
         checks['headers'] = headers
 
         if headers['provided']:
+            self.apply_header_results(domain, headers)
+
             auth_failures = []
+            dmarc_passed = headers['auth_results'].get('dmarc') == 'pass'
             for mech in ['spf', 'dkim', 'dmarc']:
                 result = headers['auth_results'].get(mech)
-                if result and result != 'pass':
+                if not dmarc_passed and result in ('fail', 'softfail', 'permerror'):
                     auth_failures.append(mech.upper() + ' = ' + result + ' (per Authentication-Results header)')
                     self.risk_score += 15
             if auth_failures:
@@ -550,6 +617,7 @@ class ComprehensiveEmailAnalyzer:
         self.report['advanced_checks'] = checks
         return checks
 
+    # يفحص المرفق ببصمته (SHA256) عبر VirusTotal
     def api5_attachment_scan(self, attachment_base64, attachment_filename):
         """API #5: VirusTotal - فحص المرفق عن طريق بصمة الملف (SHA256) بدون رفع محتوى الملف كامل ما أمكن"""
         print("\n[API #5] VirusTotal - Attachment Scan")
@@ -660,6 +728,7 @@ class ComprehensiveEmailAnalyzer:
         self.report['api_5_attachment'] = api_data
         return api_data
 
+    # يسأل OTX إذا الدومين مذكور بتقارير تهديدات
     def api1_otx_domain_check(self, domain):
         """API #1: OTX AlienVault - فحص سمعة الـ Domain"""
         print("\n[API #1] OTX AlienVault - Domain Reputation Check")
@@ -738,6 +807,7 @@ class ComprehensiveEmailAnalyzer:
     MAX_URLS = 3          # الخطة المجانية: 4 طلبات بالدقيقة
     VT_TIME_BUDGET = 15   # ثواني، حتى ما ينقطع الطلب على Render
 
+    # يجيب تقرير الرابط، أو يرسله للفحص ويستنى النتيجة
     def _scan_url(self, url, deadline):
         """يرجّع (إحصائيات، None) أو (None، سبب عدم الفحص)"""
         base = 'https://www.virustotal.com/api/v3'
@@ -772,6 +842,7 @@ class ComprehensiveEmailAnalyzer:
                 return attrs.get('stats', {}), None
         return None, 'Analysis still running - check again in a few minutes'
 
+    # يفحص روابط الرسالة ويعطي حكم لكل رابط
     def api2_virustotal_url_check(self, urls):
         """API #2: VirusTotal - فحص الروابط في البريل"""
         urls = list(dict.fromkeys(u.rstrip('.,;:!?)\'"') for u in urls))
@@ -822,6 +893,7 @@ class ComprehensiveEmailAnalyzer:
         self.report['api_2_virustotal'] = api_data
         return api_data
 
+    # طلب واحد من MXToolbox لسجل معين
     def _mx_lookup(self, command, domain):
         """يرجّع (state، عدد السجلات، سبب) - state: ok / weak / missing / unverified"""
         try:
@@ -847,11 +919,12 @@ class ComprehensiveEmailAnalyzer:
             return 'weak', len(records), ''
         return 'ok', len(records), ''
 
+    # يتأكد من وجود SPF وDMARC وMX للدومين
     def api3_mxtoolbox_headers_check(self, domain):
         """API #3: MXToolbox - فحص SPF/DMARC/MX (DKIM يُقرأ من الهيدرز فقط)"""
         org = registrable_domain(domain)
         checks = {}
-        settings = [('spf', 'spf', 'SPF', 15), ('dmarc', 'dmarc', 'DMARC', 15),
+        settings = [('spf', 'spf', 'SPF', 5), ('dmarc', 'dmarc', 'DMARC', 15),
                     ('mx_records', 'mx', 'MX', 20)]
 
         for key, command, label, points in settings:
@@ -892,6 +965,7 @@ class ComprehensiveEmailAnalyzer:
         self.report['api_3_mxtoolbox'] = api_data
         return api_data
 
+    # يحسب عمر الدومين لأن دومينات التصيّد غالباً جديدة
     def api4_whois_domain_age(self, domain):
         """API #4: WHOIS - فحص عمر النطاق (يكشف نطاقات اليوم الأول Zero-Day)"""
         print("\n[API #4] WHOIS - Domain Age Check")
@@ -967,6 +1041,7 @@ class ComprehensiveEmailAnalyzer:
         self.report['api_4_whois'] = api_data
         return api_data
     
+    # يبحث بالنص عن الاستعجال والتحية العامة والأخطاء الإملائية
     def detect_patterns(self, subject, body):
         """تحليل أنماط النص المريبة"""
         print("\n[STEP 4] Content Pattern Analysis")
@@ -1024,6 +1099,7 @@ class ComprehensiveEmailAnalyzer:
             'severity': 'HIGH' if pattern_risk > 15 else 'MEDIUM' if pattern_risk > 0 else 'NONE'
         }
     
+    # يحوّل النقاط لمستوى خطورة وقرار وتوصيات
     def generate_assessment(self, sender, subject, body):
         """إنشاء تقييم شامل"""
         self.risk_score = min(max(self.risk_score, 0), 100)
@@ -1099,6 +1175,7 @@ class ComprehensiveEmailAnalyzer:
 
         self.report['recommendations'] = recommendations
     
+    # يحوّل رقم السمعة لنص مفهوم
     def _interpret_reputation(self, reputation):
         if reputation < -50:
             return 'EXTREMELY NEGATIVE - Domain has very poor reputation'
@@ -1107,6 +1184,7 @@ class ComprehensiveEmailAnalyzer:
         else:
             return 'CLEAN - No negative indicators found'
     
+    # يحوّل عدد التقارير لنص مفهوم
     def _interpret_pulses(self, count):
         if count > 5:
             return 'HIGHLY SUSPICIOUS - Domain appears in multiple threat reports'
@@ -1115,6 +1193,7 @@ class ComprehensiveEmailAnalyzer:
         else:
             return 'CLEAN - No threat intelligence reports found'
     
+    # ملخص النتيجة حسب مستوى الخطورة
     def _get_summary(self, risk_level):
         summaries = {
             'CRITICAL': 'This email presents CRITICAL RISK. Multiple indicators of phishing/spoofing detected.',
@@ -1124,6 +1203,7 @@ class ComprehensiveEmailAnalyzer:
         }
         return summaries.get(risk_level, 'Unknown risk level')
     
+    # القرار المقترح حسب مستوى الخطورة
     def _get_decision(self, risk_level):
         decisions = {
             'CRITICAL': 'DELETE IMMEDIATELY - HIGH CONFIDENCE THIS IS PHISHING',
@@ -1133,6 +1213,7 @@ class ComprehensiveEmailAnalyzer:
         }
         return decisions.get(risk_level, 'Unknown')
     
+    # الدالة الرئيسية: تشغّل كل الفحوصات بالترتيب
     def analyze(self, sender, subject, body, raw_headers=None, attachment_base64=None, attachment_filename=None):
         """تحليل شامل للبريل"""
         print("\n" + "="*70)
@@ -1181,11 +1262,13 @@ class ComprehensiveEmailAnalyzer:
         
         return self.report
     
+    # يستخرج الروابط من نص الرسالة
     def _extract_urls(self, text):
         """استخراج الروابط من النص"""
         url_pattern = r'http[s]?://(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\\(\\),]|(?:%[0-9a-fA-F][0-9a-fA-F]))+'
         return re.findall(url_pattern, text)
 
+# نقطة الاتصال اللي بتستقبل طلب الفحص وتسجّل النتيجة للموظف
 @app.route('/api/check-email', methods=['POST'])
 def check_email():
     data = request.json
@@ -1224,6 +1307,7 @@ def check_email():
             'recommendation': 'Please try again or contact support'
         }), 500
 
+# يحفظ نتيجة الامتحان للموظف المسجل
 @app.route('/api/save-exam-result', methods=['POST'])
 def save_exam_result():
     if 'user_id' not in session:
@@ -1239,6 +1323,7 @@ def save_exam_result():
     db.close()
     return jsonify({'success': True})
 
+# يرجّع نتائج الموظف نفسه فقط
 @app.route('/api/get-user-results')
 def get_user_results():
     if 'user_id' not in session:
@@ -1252,6 +1337,7 @@ def get_user_results():
     db.close()
     return jsonify([dict(row) for row in results])
 
+# بيانات لوحة الأدمن: المستخدمين والنتائج والفحوصات
 @app.route('/api/admin/dashboard')
 def admin_dashboard():
     if 'admin' not in session:
@@ -1294,6 +1380,7 @@ def admin_dashboard():
         'email_checks': [dict(row) for row in email_checks]
     })
 
+# ينهي الجلسة
 @app.route('/api/logout', methods=['POST'])
 def logout():
     session.clear()

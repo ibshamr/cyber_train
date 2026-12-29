@@ -51,14 +51,6 @@
                         <circle class="key" cx="200" cy="255" r="4" fill="#ff4444"/>
                     </g>
 
-                    <!-- Stick Man -->
-                    <circle cx="50" cy="100" r="12" stroke="#00ff88" stroke-width="2" fill="none"/>
-                    <line x1="50" y1="112" x2="50" y2="150" stroke="#00ff88" stroke-width="2"/>
-                    <line x1="50" y1="125" x2="30" y2="140" stroke="#00ff88" stroke-width="2"/>
-                    <line x1="50" y1="125" x2="70" y2="140" stroke="#00ff88" stroke-width="2"/>
-                    <line x1="50" y1="150" x2="35" y2="180" stroke="#00ff88" stroke-width="2"/>
-                    <line x1="50" y1="150" x2="65" y2="180" stroke="#00ff88" stroke-width="2"/>
-
                     <!-- Floating text -->
                     <text x="250" y="130" font-size="14" fill="#ff4444" class="float-text">Phishing</text>
                     <text x="280" y="160" font-size="14" fill="#ff4444" class="float-text">Spoofing</text>
@@ -109,7 +101,8 @@
                 <h2 data-i18n="register_title">Create Account</h2>
                 <form onsubmit="handleRegister(event)">
                     <input type="text" id="regUsername" placeholder="Username" required data-i18n-placeholder="username">
-                    <input type="password" id="regPassword" placeholder="Password" required data-i18n-placeholder="password">
+                    <input type="password" id="regPassword" placeholder="Password" required minlength="8" data-i18n-placeholder="password">
+                    <small style="display:block; color:#aaa; margin-bottom:0.5rem;">At least 8 characters, with letters, numbers and symbols</small>
                     <button type="submit" class="btn btn-primary" data-i18n="register_button">Register</button>
                 </form>
                 <p data-i18n="have_account">Already have an account? <a href="#" onclick="showPage('login')">Login here</a></p>
@@ -190,6 +183,7 @@
                             <li><a href="#" onclick="showTrainingModule('networks')">🌐 Network Security & Protocols</a></li>
                             <li><a href="#" onclick="showTrainingModule('os')">💻 Operating Systems Security</a></li>
                             <li><a href="#" onclick="showTrainingModule('spoofing_theory')">📖 Email Spoofing Theory</a></li>
+                            <li><a href="#" onclick="showTrainingModule('checks')">🔍 What Does the Tool Check?</a></li>
                             <li><a href="#" onclick="showSpoofingScenarios()"> Email Spoofing Scenarios (50 Training Cases)</a></li>
                         </ul>
                     </div>
@@ -254,6 +248,7 @@
                 <div id="answersContainer" class="answers-container"></div>
                 <button onclick="nextQuestion()" class="btn btn-primary" data-i18n="next">Next</button>
                 <button onclick="finishExam()" class="btn btn-danger" data-i18n="finish">Finish Exam</button>
+                <button onclick="exitExam()" class="btn btn-danger">Exit (retake later)</button>
             </div>
         </div>
     </div>
