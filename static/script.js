@@ -445,7 +445,9 @@ function explainReport(report) {
 
     out.score = why((points.length
         ? `<ul style="margin-left:20px;">${points.join('')}</ul>`
-        : L('No check added any points.', 'ولا فحص أضاف نقاط.')) +
+        : (report.overall_assessment.incomplete_checks || []).length
+            ? L('The completed checks added no points. Some checks did not complete.', 'الفحوصات اللي اكتملت ما أضافت نقاط، بس في فحوصات ما اكتملت.')
+            : L('The checks ran and none of them added points.', 'الفحوصات اشتغلت وما أضاف أي واحد منها نقاط.')) +
         `<br>${L('Levels: 0-14 LOW, 15-29 MEDIUM, 30-49 HIGH, 50-100 CRITICAL.', 'المستويات: 0-14 منخفض، 15-29 متوسط، 30-49 مرتفع، 50-100 حرج.')}`);
     return out;
 }
@@ -455,7 +457,7 @@ function displayEmailAnalysis(report, resultBoxId) {
     const resultBox = document.getElementById(resultBoxId || 'emailResult');
 
     if (!report || !report.overall_assessment) {
-        resultBox.innerHTML = `<p style="color:#ff4444;">Error: unexpected response from server. ${report && report.message ? report.message : ''}</p>`;
+        resultBox.innerHTML = `<p style="color:#ff4444;">Error: unexpected response from server. ${escapeHtml(report && report.message ? report.message : '')}</p>`;
         resultBox.classList.remove('hidden');
         return;
     }
@@ -580,11 +582,11 @@ function displayEmailAnalysis(report, resultBoxId) {
             <strong>Not completed:</strong> ${escapeHtml(incomplete.join(', '))}
         </div>` : ''}
         <div class="result-detail">
-            <strong>Sender:</strong> ${emailInfo.full_email || 'N/A'} (Domain: ${emailInfo.domain || 'N/A'})
+            <strong>Sender:</strong> ${escapeHtml(emailInfo.full_email || 'N/A')} (Domain: ${escapeHtml(emailInfo.domain || 'N/A')})
         </div>
         <div class="result-detail">
             <strong>OTX AlienVault:</strong> ${otx.status || 'N/A'}
-            ${otx.findings ? ' - ' + (otx.findings.reputation_interpretation || '') : ''}
+            ${otx.findings ? ' - ' + escapeHtml(otx.findings.reputation_interpretation || '') : ''}
             ${reasons.otx}
         </div>
         <div class="result-detail">
@@ -851,9 +853,9 @@ function loadUserResults() {
         
         resultsList.innerHTML = results.map(result => `
             <div class="result-item">
-                <p><strong>Exam:</strong> ${result.exam_type}</p>
-                <p><strong>Level:</strong> ${result.level}</p>
-                <p><strong>Score:</strong> ${result.score}/${result.total}</p>
+                <p><strong>Exam:</strong> ${escapeHtml(result.exam_type)}</p>
+                <p><strong>Level:</strong> ${escapeHtml(result.level)}</p>
+                <p><strong>Score:</strong> ${escapeHtml(result.score)}/${escapeHtml(result.total)}</p>
                 <p><strong>Date:</strong> ${new Date(result.created_at).toLocaleDateString()}</p>
             </div>
         `).join('');
@@ -896,7 +898,7 @@ function loadAdminPanel() {
             if (data.users && data.users.length > 0) {
                 usersTbody.innerHTML = data.users.map(u => `
                     <tr>
-                        <td>${u.username || 'N/A'}</td>
+                        <td>${escapeHtml(u.username || 'N/A')}</td>
                         <td>${u.created_at ? new Date(u.created_at).toLocaleDateString() : 'N/A'}</td>
                         <td style="color:${u.pledge_accepted ? '#00ff88' : '#ff4444'}; font-weight:bold;">
                             ${u.pledge_accepted ? '✔ Accepted' : '✘ Not Accepted'}
@@ -915,10 +917,10 @@ function loadAdminPanel() {
             if (data.email_checks && data.email_checks.length > 0) {
                 checksTbody.innerHTML = data.email_checks.map(c => `
                     <tr>
-                        <td>${c.username || 'N/A'}</td>
-                        <td>${c.sender || 'N/A'}</td>
-                        <td>${c.risk_level || 'N/A'}</td>
-                        <td>${c.risk_score ?? 'N/A'}</td>
+                        <td>${escapeHtml(c.username || 'N/A')}</td>
+                        <td>${escapeHtml(c.sender || 'N/A')}</td>
+                        <td>${escapeHtml(c.risk_level || 'N/A')}</td>
+                        <td>${escapeHtml(c.risk_score ?? 'N/A')}</td>
                         <td>${c.created_at ? new Date(c.created_at).toLocaleDateString() : 'N/A'}</td>
                     </tr>
                 `).join('');
@@ -931,10 +933,10 @@ function loadAdminPanel() {
         if (data.results && data.results.length > 0) {
             tbody.innerHTML = data.results.map(result => `
                 <tr>
-                    <td>${result.username || 'N/A'}</td>
-                    <td>${result.exam_type || 'N/A'}</td>
-                    <td>${result.level || 'N/A'}</td>
-                    <td>${result.score}/${result.total}</td>
+                    <td>${escapeHtml(result.username || 'N/A')}</td>
+                    <td>${escapeHtml(result.exam_type || 'N/A')}</td>
+                    <td>${escapeHtml(result.level || 'N/A')}</td>
+                    <td>${escapeHtml(result.score)}/${escapeHtml(result.total)}</td>
                     <td>${new Date(result.created_at).toLocaleDateString()}</td>
                 </tr>
             `).join('');

@@ -34,29 +34,6 @@
                 <p data-i18n="hero_subtitle">Learn cybersecurity through interactive training and real-world scenarios</p>
                 <button onclick="showPage('login')" class="btn btn-primary" data-i18n="get_started">Get Started</button>
             </div>
-            <div class="hero-animation">
-                <svg viewBox="0 0 400 300" xmlns="http://www.w3.org/2000/svg">
-                    <!-- Computer -->
-                    <rect x="100" y="80" width="200" height="140" fill="none" stroke="#ff4444" stroke-width="2" rx="10"/>
-                    <rect x="110" y="90" width="180" height="110" fill="#1a1a1a" stroke="#ff4444" stroke-width="2"/>
-                    <rect x="130" y="220" width="140" height="10" fill="#ff4444"/>
-                    
-                    <!-- Keyboard -->
-                    <g id="keyboard">
-                        <rect x="100" y="240" width="200" height="30" fill="#222" stroke="#ff4444" stroke-width="2" rx="5"/>
-                        <circle class="key" cx="120" cy="255" r="4" fill="#ff4444"/>
-                        <circle class="key" cx="140" cy="255" r="4" fill="#ff4444"/>
-                        <circle class="key" cx="160" cy="255" r="4" fill="#ff4444"/>
-                        <circle class="key" cx="180" cy="255" r="4" fill="#ff4444"/>
-                        <circle class="key" cx="200" cy="255" r="4" fill="#ff4444"/>
-                    </g>
-
-                    <!-- Floating text -->
-                    <text x="250" y="130" font-size="14" fill="#ff4444" class="float-text">Phishing</text>
-                    <text x="280" y="160" font-size="14" fill="#ff4444" class="float-text">Spoofing</text>
-                    <text x="240" y="190" font-size="14" fill="#ff4444" class="float-text">Threats</text>
-                </svg>
-            </div>
         </div>
 
         <div class="features">
@@ -89,7 +66,7 @@
                     <input type="password" id="loginPassword" placeholder="Password" required data-i18n-placeholder="password">
                     <button type="submit" class="btn btn-primary" data-i18n="login_button">Login</button>
                 </form>
-                <p data-i18n="no_account">Don't have an account? <a href="#" onclick="showPage('register')">Register here</a></p>
+                <p><span data-i18n="no_account">Don't have an account?</span> <a href="#" onclick="showPage('register')" data-i18n="register">Register</a></p>
             </div>
         </div>
     </div>
@@ -105,7 +82,7 @@
                     <small style="display:block; color:#aaa; margin-bottom:0.5rem;">At least 8 characters, with letters, numbers and symbols</small>
                     <button type="submit" class="btn btn-primary" data-i18n="register_button">Register</button>
                 </form>
-                <p data-i18n="have_account">Already have an account? <a href="#" onclick="showPage('login')">Login here</a></p>
+                <p><span data-i18n="have_account">Already have an account?</span> <a href="#" onclick="showPage('login')" data-i18n="login">Login</a></p>
             </div>
         </div>
     </div>
@@ -138,7 +115,7 @@
 
     <div id="dashboard" class="page">
         <div class="dashboard-container">
-            <h2 data-i18n="welcome">Welcome, <span id="userDisplay">User</span>!</h2>
+            <h2><span data-i18n="welcome">Welcome</span>, <span id="userDisplay" class="notranslate" translate="no">User</span>!</h2>
             
             <div class="dashboard-menu">
                 <button onclick="showSection('email-checker')" class="menu-btn" data-i18n="email_checker"> Email Checker</button>
